@@ -1,6 +1,6 @@
 import type { GoogleProviderConfig } from "@/types/gemini-tts"
+import { DEFAULT_PROVIDER_CONFIG } from "@read-frog/providers"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { DEFAULT_PROVIDER_CONFIG } from "@/utils/constants/providers"
 import { buildGeminiTTSPrompt, listGeminiTTSVoices, synthesizeGeminiTTS, toUseCase } from "../index"
 
 const PROVIDER_CONFIG = {

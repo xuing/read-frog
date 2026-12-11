@@ -47,7 +47,23 @@ vi.mock("../selection/annotation/mode-pill", () => ({
   AnnotationModePill: () => null,
 }))
 
+vi.mock("../selection/built-in-ai-prompt-dialog", () => ({
+  BuiltInAiPromptDialog: () => null,
+}))
+
+vi.mock("../selection/difficult-words", () => ({
+  DifficultWords: () => null,
+}))
+
 vi.mock("../side/components/floating-button", () => ({
+  default: () => null,
+}))
+
+vi.mock("../side/components/pdf-viewer-button", () => ({
+  default: () => null,
+}))
+
+vi.mock("../side/components/site-intro", () => ({
   default: () => null,
 }))
 

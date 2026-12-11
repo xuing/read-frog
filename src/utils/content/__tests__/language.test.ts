@@ -7,14 +7,24 @@ vi.mock("franc", () => ({
   franc: vi.fn<(...args: any[]) => any>(),
 }))
 
-const { getLocalConfigMock, serializeProviderRefMock, toastAddMock } = vi.hoisted(() => ({
-  toastAddMock: vi.fn<(...args: any[]) => any>(),
-  getLocalConfigMock: vi.fn<(...args: any[]) => any>(),
-  serializeProviderRefMock: vi.fn<(...args: any[]) => any>(),
-}))
+const { getLocalConfigMock, sendMessageMock, serializeProviderRefMock, toastAddMock } = vi.hoisted(
+  () => ({
+    toastAddMock: vi.fn<(...args: any[]) => any>(),
+    getLocalConfigMock: vi.fn<(...args: any[]) => any>(),
+    sendMessageMock: vi.fn<(...args: any[]) => any>(),
+    serializeProviderRefMock: vi.fn<(...args: any[]) => any>(),
+  }),
+)
 
 vi.mock("@/components/ui/base-ui/toast", () => ({
-  toastManager: { add: (...args: unknown[]) => toastAddMock(...args) },
+  toastManager: {
+    add: (...args: unknown[]) => toastAddMock(...args),
+    close: vi.fn<(...args: unknown[]) => void>(),
+  },
+}))
+
+vi.mock("@/utils/message", () => ({
+  sendMessage: (...args: unknown[]) => sendMessageMock(...args),
 }))
 
 vi.mock("@/utils/config/storage", () => ({
@@ -28,16 +38,18 @@ vi.mock("@/utils/providers/provider-ref", async () => {
   return { ...actual, serializeProviderRef: serializeProviderRefMock }
 })
 
+const { DEFAULT_PROVIDER_CONFIG } = await import("@read-frog/providers")
 const { HostedAiProviderUnavailableError } = await import("@/utils/providers/provider-ref")
+const { logInAction, logInUrl } = await import("@/utils/error-action")
 const { detectLanguageWithSource } = await import("../language")
 
 const mockFranc = vi.mocked(franc)
 
 const BUILT_IN_PROVIDER = {
   kind: "system" as const,
-  id: "read-frog-free-ai" as const,
-  name: "Built-in AI",
-  modelTier: "normal" as const,
+  id: "read-frog-ai:gpt-6-luna" as const,
+  name: "GPT-6 Luna",
+  model: "gpt-6-luna",
 }
 
 describe("detectLanguageWithSource", () => {
@@ -105,9 +117,10 @@ describe("detectLanguageWithSource", () => {
   describe("when LLM detection is enabled but the account cannot run it", () => {
     beforeEach(() => {
       toastAddMock.mockReset()
+      sendMessageMock.mockReset()
       serializeProviderRefMock.mockReset()
       getLocalConfigMock.mockResolvedValue({
-        languageDetection: { mode: "llm", providerId: "read-frog-free-ai" },
+        languageDetection: { mode: "llm", providerId: "read-frog-ai:gpt-6-luna" },
         providersConfig: [],
       })
     })
@@ -152,6 +165,100 @@ describe("detectLanguageWithSource", () => {
       )
     })
 
+    describe("for a guest on a Built-in model", () => {
+      // What the status pre-flight throws for a guest: the reason says sign in.
+      const guestRefusal = () =>
+        new HostedAiProviderUnavailableError(
+          BUILT_IN_PROVIDER,
+          "Log in to use this provider",
+          logInAction(),
+          "authentication_required",
+        )
+
+      it("offers to log in with the fallback warning", async () => {
+        serializeProviderRefMock.mockRejectedValue(guestRefusal())
+        mockFranc.mockReturnValue("eng")
+
+        await expect(
+          detectLanguageWithSource("This is enough text to detect language.", { enableLLM: true }),
+        ).resolves.toEqual({ code: "en", source: "franc" })
+
+        const toast = toastAddMock.mock.calls[0]?.[0]
+        expect(toast).toMatchObject({
+          type: "warning",
+          title: "Log in to use this provider",
+          actionProps: { children: logInAction().label },
+        })
+
+        // The button opens the log-in page through the background; it never navigates by itself.
+        expect(sendMessageMock).not.toHaveBeenCalled()
+        toast.actionProps.onClick()
+        expect(sendMessageMock).toHaveBeenCalledWith("openPage", { url: logInUrl(), active: true })
+      })
+
+      it("asks a guest who is speaking to log in rather than to pick another LLM", async () => {
+        serializeProviderRefMock.mockRejectedValue(guestRefusal())
+        mockFranc.mockReturnValue("eng")
+
+        await detectLanguageWithSource("This is enough text to detect language.", {
+          enableLLM: true,
+          llmFallbackToastContext: "speak",
+        })
+
+        // Settings already lists the model as available, so its hint would not help.
+        expect(toastAddMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            title: "speak.languageDetectionFallback",
+            description: "hostedAi.builtInAiPrompt.logInTitle",
+            actionProps: expect.objectContaining({ children: logInAction().label }),
+          }),
+        )
+      })
+    })
+
+    it("offers no button for a refusal logging in would not fix", async () => {
+      serializeProviderRefMock.mockRejectedValue(
+        new HostedAiProviderUnavailableError(
+          BUILT_IN_PROVIDER,
+          "Ultra plan required",
+          undefined,
+          "ultra_required",
+        ),
+      )
+      mockFranc.mockReturnValue("eng")
+
+      await detectLanguageWithSource("This is enough text to detect language.", { enableLLM: true })
+
+      expect(toastAddMock.mock.calls[0]?.[0]).not.toHaveProperty("actionProps")
+    })
+
+    it("detects with franc, asking nothing, when the chosen provider is gone or turned off", async () => {
+      // The config schema does not check the reference: a provider deleted or
+      // switched off here, or on a synced device, is found where it is used.
+      const openai = DEFAULT_PROVIDER_CONFIG.openai
+      mockFranc.mockReturnValue("eng")
+      for (const config of [
+        {
+          languageDetection: { mode: "llm", providerId: "a-deleted-provider" },
+          providersConfig: [{ ...openai, apiKey: "sk-test" }],
+        },
+        {
+          languageDetection: { mode: "llm", providerId: openai.id },
+          providersConfig: [{ ...openai, apiKey: "sk-test", enabled: false }],
+        },
+      ]) {
+        getLocalConfigMock.mockResolvedValue(config)
+
+        await expect(
+          detectLanguageWithSource("This is enough text to detect language.", { enableLLM: true }),
+        ).resolves.toEqual({ code: "en", source: "franc" })
+      }
+
+      expect(serializeProviderRefMock).not.toHaveBeenCalled()
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(toastAddMock).not.toHaveBeenCalled()
+    })
+
     it("stays silent when no provider is configured at all", async () => {
       getLocalConfigMock.mockResolvedValue({
         languageDetection: { mode: "llm", providerId: "" },
@@ -167,5 +274,32 @@ describe("detectLanguageWithSource", () => {
 
       expect(toastAddMock).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe("detectLanguageWithLLM", () => {
+  it("counts the text it detects as the call's content", async () => {
+    sendMessageMock.mockReset()
+    sendMessageMock.mockResolvedValue({ text: '{"reason":"English","code":"en"}' })
+    const { detectLanguageWithLLM } = await import("../language")
+    const text = "Frogs croak at night."
+
+    await detectLanguageWithLLM(text, {
+      kind: "system",
+      providerId: "read-frog-ai:gpt-6-luna",
+      model: "gpt-6-luna",
+      modelTier: "normal",
+      modelRevision: "r1",
+      reasoning: null,
+    })
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      "backgroundGenerateText",
+      expect.objectContaining({
+        hostedFeature: "languageDetection",
+        prompt: text,
+        builtInAiDiagnostics: { contextChars: 0, contentChars: text.length, meta: { v: 1 } },
+      }),
+    )
   })
 })

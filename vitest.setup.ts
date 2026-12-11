@@ -79,6 +79,7 @@ vi.mock("@/utils/i18n", () => ({
   getUiLocale: () => "en",
   // A spy, since the mocked `t` drops substitutions: tests read the list off its calls.
   formatUiList: vi.fn<(items: readonly string[]) => string>((items) => items.join(", ")),
+  formatUiAlternatives: vi.fn<(items: readonly string[]) => string>((items) => items.join(" or ")),
   // Tags the key with the locale asked for, so tests can see which one was.
   translateIn: (locale: string, key: string) => `${key}@${locale}`,
 }))
@@ -88,6 +89,12 @@ vi.mock("@/utils/i18n", () => ({
 // no test loads i18next or the .yml files; runtime language switching is not under test here.
 vi.mock("@/utils/i18n/locale-boundary", () => ({
   LocaleBoundary: ({ children }: { children: unknown }) => children,
+}))
+
+// Cloud sync reads the default provider descriptions straight from the bundled YAML
+// resources, which no test loads (see above). No default description, then.
+vi.mock("@/utils/config-sync/default-descriptions", () => ({
+  defaultProviderDescriptions: () => new Set<string>(),
 }))
 
 // Iconify's <Icon> fetches icon data from api.iconify.design on mount and schedules
@@ -104,6 +111,7 @@ vi.mock("@iconify/react", async () => {
     _api: {
       setFetch: () => {},
     },
+    addCollection: () => true,
   }
 })
 

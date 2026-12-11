@@ -5,6 +5,9 @@ import { franc } from "franc"
 import { toastManager } from "@/components/ui/base-ui/toast"
 import { getLocalConfig } from "@/utils/config/storage"
 import { getRandomUUID } from "@/utils/crypto-polyfill"
+import { logInAction } from "@/utils/error-action"
+import { getErrorActionToastProps } from "@/utils/error-action-toast"
+import { getBuiltInAiRefusalKind } from "@/utils/hosted-ai/refusal"
 import { i18n } from "@/utils/i18n"
 import { createLogger } from "@/utils/logging/logger"
 import { sendMessage } from "@/utils/message"
@@ -16,7 +19,10 @@ import {
   HostedAiProviderUnavailableError,
   serializeProviderRef,
 } from "@/utils/providers/provider-ref"
-import { resolveProviderRefForCapability } from "@/utils/providers/provider-registry"
+import {
+  isUsableProviderRef,
+  resolveProviderRefForCapability,
+} from "@/utils/providers/provider-registry"
 import { cleanText } from "./utils"
 
 const log = createLogger("content/language")
@@ -75,6 +81,10 @@ export async function detectLanguageWithSource(
     } catch (error) {
       log.warn("LLM detection failed, falling back to franc", { error })
       const isSpeaking = options.llmFallbackToastContext === "speak"
+      // A guest may pick a Built-in model for detection, and the run then asks
+      // them to log in, as every other feature does. Settings lists that model
+      // as available, so pointing there would not help.
+      const logIn = getBuiltInAiRefusalKind(error) === "logIn" ? logInAction() : undefined
       toastManager.add({
         type: "warning",
         title: isSpeaking
@@ -82,8 +92,15 @@ export async function detectLanguageWithSource(
           : error instanceof HostedAiProviderUnavailableError
             ? error.message
             : i18n.t("languageDetection.llmFailed"),
-        description: isSpeaking ? i18n.t("speak.languageDetectionSettingsHint") : undefined,
+        description: isSpeaking
+          ? i18n.t(
+              logIn ? "hostedAi.builtInAiPrompt.logInTitle" : "speak.languageDetectionSettingsHint",
+            )
+          : undefined,
         id: LLM_DETECTION_FALLBACK_TOAST_ID,
+        ...(logIn && {
+          actionProps: getErrorActionToastProps(logIn, LLM_DETECTION_FALLBACK_TOAST_ID),
+        }),
       })
     }
   }
@@ -94,8 +111,8 @@ export async function detectLanguageWithSource(
     return { code: "und", source: "fallback" }
   }
 
-  // franc answers in ISO 639-3 (`cmn`, `por`, `als`). This is the only place
-  // that code is read; from here on the language is a BCP 47 tag.
+  // franc answers in ISO 639-3 (`cmn`, `por`, `als`); from here on the
+  // language is a BCP 47 tag.
   const francLanguage = resolveLanguage(francResult)
   if (!francLanguage) {
     return { code: "und", source: "fallback" }
@@ -157,7 +174,9 @@ export async function detectLanguageWithLLM(
         globalConfig.providersConfig,
         ldProviderId,
       )
-      if (!resolved) {
+      // Missing, turned off, or unable to detect: detection falls back to the
+      // basic one.
+      if (!isUsableProviderRef(resolved)) {
         log.info("Provider cannot run language detection", { providerId: ldProviderId })
         return null
       }
@@ -186,10 +205,13 @@ export async function detectLanguageWithLLM(
         const response = await sendMessage("backgroundGenerateText", {
           providerRef: ref,
           hostedFeature: "languageDetection",
-          instructions: getLanguageDetectionSystemPrompt(),
+          // One block: the system prompt never changes, so a BYOK Claude
+          // request caches it for the next detection (see `InstructionBlocks`).
+          instructions: [getLanguageDetectionSystemPrompt()],
           prompt: text,
           requestId: getRandomUUID(),
           maxRetries: 0,
+          builtInAiDiagnostics: { contextChars: 0, contentChars: text.length, meta: { v: 1 } },
         })
         const detectedCode = parseDetectedLanguageCode(response.text)
 

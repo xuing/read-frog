@@ -1,4 +1,4 @@
-import type { ProviderConfig } from "@/types/config/provider"
+import type { ProviderConfig } from "@read-frog/providers"
 
 export const GEMINI_TTS_ERROR_CODES = [
   "INVALID_TEXT",

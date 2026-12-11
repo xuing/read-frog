@@ -1,6 +1,6 @@
-import type { ProviderConfig } from "@/types/config/provider"
+import type { ProviderConfig } from "@read-frog/providers"
 import type BatchRequestRecord from "@/utils/db/dexie/tables/batch-request-record"
-import { isLLMProviderConfig } from "@/types/config/provider"
+import { isLLMProviderConfig } from "@read-frog/providers"
 import { getRandomUUID } from "@/utils/crypto-polyfill"
 import { db } from "@/utils/db/dexie/db"
 import { createLogger } from "@/utils/logging/logger"
@@ -47,7 +47,9 @@ export async function putBatchRequestRecord({
  * The share of requests batching folded away: every record is one request that stood in for
  * `originalRequestCount` of them. 0 when nothing was recorded, or when nothing was batched.
  */
-export function calculateRequestSavingRatio(batchRequestRecords: BatchRequestRecord[]): number {
+export function calculateRequestSavingRatio(
+  batchRequestRecords: Pick<BatchRequestRecord, "originalRequestCount">[],
+): number {
   if (!batchRequestRecords.length) return 0
 
   const originalRequestCount = batchRequestRecords.reduce(

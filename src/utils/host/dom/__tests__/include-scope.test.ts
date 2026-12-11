@@ -26,6 +26,28 @@ function configWithUserRule(rule: Partial<SiteRule>): Config {
   return config
 }
 
+// X builds its user cards with React, which nests the follow <button> inside
+// the card's <button>. The HTML parser would close the outer button instead, so
+// fixtures write <x-button> and swap in real buttons through the DOM API.
+function upgradeXButtons(root: ParentNode) {
+  for (const placeholder of root.querySelectorAll("x-button")) {
+    const button = document.createElement("button")
+    for (const { name, value } of placeholder.attributes) button.setAttribute(name, value)
+    button.append(...placeholder.childNodes)
+    placeholder.replaceWith(button)
+  }
+}
+
+// The paragraph label can land on the selected element or on the block inside
+// it that holds the text.
+function hasLabeledText(id: string) {
+  const element = document.getElementById(id)!
+  return (
+    element.hasAttribute(PARAGRAPH_ATTRIBUTE) ||
+    element.querySelector(`[${PARAGRAPH_ATTRIBUTE}]`) !== null
+  )
+}
+
 describe("includeSelectors whitelist", () => {
   afterEach(() => {
     document.body.innerHTML = ""
@@ -365,6 +387,307 @@ describe("includeSelectors whitelist", () => {
     const sourceText = extractTextContent(postText, config)
     expect(sourceText).toContain("@AnthropicAI")
     expect(sourceText).not.toContain("Show more")
+  })
+
+  // X Articles in the updated Tailwind web app render without
+  // data-testid="twitterArticleReadView"; prose lives under
+  // [data-article-part="title"] and [data-article-part="body"].
+  it("labels X Articles in status view and excludes code block chrome", () => {
+    setUrl("https://x.com/_philschmid/status/2125579472594223340")
+    document.body.innerHTML = `
+      <main>
+        <article class="flex flex-col gap-1">
+          <div id="author-name">Philipp Schmid</div>
+          <div dir="auto" class="max-w-full text-lead font-normal text-primary whitespace-pre-wrap" id="intro-post"><span>Here are 5 things I changed.</span></div>
+          <h1 dir="auto" data-article-part="title" class="font-article" id="article-title">5 Habits i changed when working with Gemini 4 Neon</h1>
+          <div data-article-part="byline"><span id="read-time">6 min read</span></div>
+          <div data-article-part="body">
+            <style>.x-article-body {}</style>
+            <div class="x-article-body">
+              <div class="contents">
+                <p class="font-article whitespace-pre-wrap" id="article-p"><span>When you use a coding agent every day, your prompt is only a small part.</span></p>
+                <h3 class="font-article" id="article-h3"><strong>Remove strict rules</strong></h3>
+                <blockquote class="font-article" id="article-quote"><span>A short quote inside the article.</span></blockquote>
+                <ul><li class="font-article" id="article-li">Keep your global rules short.</li></ul>
+                <figure><figcaption id="article-caption">Legacy vs lean stack</figcaption></figure>
+                <div class="x-article-code">
+                  <div><span class="x-article-code-font" id="code-lang">markdown</span><button aria-label="Copy code" id="code-copy">Copy</button></div>
+                  <div class="x-article-code-body"><pre class="highlights"><code id="code-body">const x = 1</code></pre></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </main>
+      <div id="S:1" style="display: none">
+        <h1 dir="auto" data-article-part="title" id="ssr-duplicate-title">5 Habits i changed when working with Gemini 4 Neon</h1>
+      </div>
+    `
+
+    walkAndLabelElement(document.body, "w1", structuredClone(DEFAULT_CONFIG))
+
+    for (const id of [
+      "intro-post",
+      "article-title",
+      "article-p",
+      "article-h3",
+      "article-quote",
+      "article-li",
+      "article-caption",
+    ]) {
+      expect(document.getElementById(id)!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(true)
+    }
+
+    for (const id of [
+      "author-name",
+      "read-time",
+      "code-lang",
+      "code-copy",
+      "code-body",
+      "ssr-duplicate-title",
+    ]) {
+      expect(document.getElementById(id)!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(false)
+    }
+    expect(document.getElementById("code-lang")!.hasAttribute(WALKED_ATTRIBUTE)).toBe(false)
+  })
+
+  // X Articles in focus mode (/article/...) render outside <main> and <article>,
+  // and may embed tweet cards (<article>) inside [data-article-part="body"].
+  it("labels X Articles in focus mode and excludes embedded post chrome", () => {
+    setUrl("https://x.com/poteto/article/2069824386283319343")
+    document.body.innerHTML = `
+      <div class="bg-primary min-h-dvh w-full">
+        <div class="contents">
+          <h1 dir="auto" data-article-part="title" class="font-article" id="focus-title">Loops You Can Trust</h1>
+          <div data-article-part="byline"><span id="focus-read-time">12 min read</span></div>
+          <div data-article-part="body">
+            <div class="x-article-body">
+              <div class="contents">
+                <p class="font-article whitespace-pre-wrap" id="focus-p"><span>The best way to manage agents starts with a three minute egg.</span></p>
+              </div>
+              <div class="my-6">
+                <div role="link">
+                  <article class="flex flex-col gap-1">
+                    <div class="x-middot-group">
+                      <a href="/systematicls"><div dir="auto" id="embedded-author">sysls</div></a>
+                      <a href="/systematicls"><span id="embedded-handle">@systematicls</span></a>
+                      <a href="/systematicls/status/2068744484259827902" id="embedded-date">Jun 21</a>
+                    </div>
+                    <div dir="auto" class="text-body whitespace-pre-wrap" id="embedded-post"><span>Being a great agentic engineer is actually just being a great manager.</span> <button id="embedded-show-more">Show more</button></div>
+                    <div role="group">
+                      <div data-engagement-action="generic"><button aria-label="View count"><span class="x-animated-count-visual" id="embedded-views">25K</span></button></div>
+                    </div>
+                  </article>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `
+    const config = structuredClone(DEFAULT_CONFIG)
+
+    walkAndLabelElement(document.body, "w1", config)
+
+    for (const id of ["focus-title", "focus-p", "embedded-post"]) {
+      expect(document.getElementById(id)!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(true)
+    }
+
+    for (const id of [
+      "focus-read-time",
+      "embedded-author",
+      "embedded-handle",
+      "embedded-date",
+      "embedded-show-more",
+      "embedded-views",
+    ]) {
+      expect(document.getElementById(id)!.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(false)
+    }
+
+    for (const id of ["embedded-author", "embedded-date", "embedded-show-more", "embedded-views"]) {
+      expect(document.getElementById(id)!.hasAttribute(WALKED_ATTRIBUTE)).toBe(false)
+    }
+
+    const embeddedText = extractTextContent(document.getElementById("embedded-post")!, config)
+    expect(embeddedText).toContain("Being a great agentic engineer")
+    expect(embeddedText).not.toContain("Show more")
+  })
+
+  // Logged-in x.com still renders the data-testid DOM, but user cards became
+  // <button>/<li> and the atomic class prefix moved from css-175oi2r to
+  // css-g5y9jx, so selectors tied to either stopped matching. Markup below is
+  // trimmed from the live logged-in pages (2026-12-10).
+  it("labels logged-in X user card bios but not names, handles or the follow button", () => {
+    setUrl("https://x.com/NASA/following")
+    document.body.innerHTML = `
+      <div data-testid="primaryColumn">
+        <div data-testid="cellInnerDiv">
+          <x-button data-testid="UserCell" role="button" type="button">
+            <div>
+              <div><div data-testid="UserAvatar-Container-NASAHubble"><a role="link" href="/NASAHubble"></a></div></div>
+              <div>
+                <div>
+                  <div>
+                    <a role="link" href="/NASAHubble"><div dir="ltr" id="cell-name"><span><span>Hubble</span></span></div></a>
+                    <a role="link" href="/NASAHubble"><div dir="ltr" id="cell-handle"><span>@NASAHubble</span></div></a>
+                  </div>
+                  <div>
+                    <x-button data-testid="14091091-follow" role="button" aria-label="Follow @NASAHubble"><div dir="ltr" id="cell-follow"><span><span>Follow</span></span></div></x-button>
+                  </div>
+                  <div dir="auto" style="display: none" id="cell-click-to-follow">Click to Follow NASAHubble</div>
+                </div>
+                <div dir="auto" id="cell-bio"><span>The official account for the Hubble Space Telescope, run by </span><a dir="ltr" role="link" href="/NASA">@NASA</a></div>
+              </div>
+            </div>
+          </x-button>
+        </div>
+      </div>
+    `
+    upgradeXButtons(document.body)
+    expect(document.querySelector("button[data-testid='UserCell'] #cell-bio")).not.toBeNull()
+    const config = structuredClone(DEFAULT_CONFIG)
+
+    walkAndLabelElement(document.body, "w1", config)
+
+    const bio = document.getElementById("cell-bio")!
+    expect(bio.hasAttribute(PARAGRAPH_ATTRIBUTE)).toBe(true)
+    expect(extractTextContent(bio, config)).toContain("@NASA")
+    const labeledChrome = [
+      "cell-name",
+      "cell-handle",
+      "cell-follow",
+      "cell-click-to-follow",
+    ].filter(hasLabeledText)
+    expect(labeledChrome).toEqual([])
+  })
+
+  it("labels logged-in X post cards: Article previews, large link cards and polls", () => {
+    setUrl("https://x.com/_philschmid")
+    document.body.innerHTML = `
+      <div data-testid="primaryColumn">
+        <article data-testid="tweet">
+          <div data-testid="socialContext" id="social-context" style="-webkit-line-clamp: 2; color: rgb(83, 100, 113);"><span>Pinned</span></div>
+          <div data-testid="User-Name"><div dir="ltr" id="post-author"><span><span>Philipp Schmid</span></span></div></div>
+          <div dir="auto" data-testid="tweetText" id="post-text"><span>A new pilot for coding agents starts today.</span></div>
+          <div>
+            <div data-testid="article-cover-image">
+              <div><div dir="ltr"><div role="img" aria-label="Article"><span dir="ltr" id="article-badge">Article</span></div></div></div>
+            </div>
+            <div>
+              <div><div dir="auto" id="article-card-title"><span>Try your Google AI Ultra plan in eligible coding agents</span></div></div>
+              <div dir="auto" id="article-card-description" style="-webkit-line-clamp: 4"><span>Starting today in a new pilot, Google AI Ultra subscribers get more.</span></div>
+            </div>
+          </div>
+        </article>
+        <article data-testid="tweet">
+          <div data-testid="card.wrapper">
+            <div data-testid="card.layoutLarge.media">
+              <a role="link" aria-label="nytimes.com Being a big fat sausage is no barrier" href="https://t.co/hVi5xau5ye">
+                <div><div></div></div>
+                <div><div><div dir="ltr" id="link-card-headline"><span>Being a big fat sausage is no barrier to heavyweight boxers</span></div></div></div>
+              </a>
+            </div>
+          </div>
+        </article>
+        <article data-testid="tweet">
+          <div data-testid="cardPoll">
+            <div dir="ltr" style="display: none" id="poll-notice"><span>When you make a selection it cannot be changed</span></div>
+            <div role="radiogroup" aria-label="Poll options">
+              <div role="radio"><div dir="ltr" id="poll-option-1"><div><span><span>Smallpox eradication</span></span></div></div></div>
+              <div role="radio"><div dir="ltr" id="poll-option-2"><div><span><span>First heart transplant</span></span></div></div></div>
+            </div>
+            <div dir="ltr" id="poll-meta"><div><span><span>120 votes</span></span><span><span>·</span></span><span><span>6 days left</span></span></div></div>
+          </div>
+        </article>
+      </div>
+    `
+
+    walkAndLabelElement(document.body, "w1", structuredClone(DEFAULT_CONFIG))
+
+    const unlabeled = [
+      "post-text",
+      "article-card-title",
+      "article-card-description",
+      "link-card-headline",
+      "poll-option-1",
+      "poll-option-2",
+    ].filter((id) => !hasLabeledText(id))
+    expect(unlabeled).toEqual([])
+    // "Pinned" carries its own line-clamp style, which used to match the
+    // line-clamp include and override the socialContext exclude.
+    const labeledChrome = [
+      "social-context",
+      "post-author",
+      "article-badge",
+      "poll-notice",
+      "poll-meta",
+    ].filter(hasLabeledText)
+    expect(labeledChrome).toEqual([])
+  })
+
+  it("labels a logged-in X Article's title, body and author bio but not its byline", () => {
+    setUrl("https://x.com/_philschmid/article/2125579472594223340")
+    document.body.innerHTML = `
+      <article data-testid="twitterArticleReadView" role="article">
+        <div>
+          <div><div data-testid="twitter-article-title" dir="auto" id="title"><span>5 Habits i changed when working with Gemini 4 Neon</span></div></div>
+          <div>
+            <a role="link" href="/_philschmid"><div dir="ltr" id="byline-name"><span><span>Philipp Schmid</span></span></div></a>
+            <a role="link" href="/_philschmid"><div dir="ltr" id="byline-handle"><span>@_philschmid</span></div></a>
+            <div dir="ltr"><span>·</span><div dir="ltr" aria-label="Nov 25"><time id="byline-date">Nov 25</time></div></div>
+            <x-button data-testid="1141052916570214400-follow" role="button" aria-label="Follow @_philschmid"><div dir="ltr" id="byline-follow"><span><span>Follow</span></span></div></x-button>
+          </div>
+          <div role="group" aria-label="197 replies, 223 reposts, 2253 likes">
+            <x-button data-testid="reply" role="button" aria-label="197 Replies. Reply"><span data-testid="app-text-transition-container"><span id="reply-count">197</span></span></x-button>
+          </div>
+        </div>
+        <div data-testid="twitterArticleRichTextView">
+          <div data-testid="longformRichTextComponent">
+            <div><div id="body-p"><span><span>When you use a coding agent every day, your prompt is only a small part.</span></span></div></div>
+            <div dir="ltr"><h2><div id="body-h2"><span><span>Remove strict rules</span></span></div></h2></div>
+            <section>
+              <div data-testid="markdown-code-block">
+                <div><div dir="ltr" id="code-lang"><span>markdown</span></div><div><x-button role="button" aria-label="Copy to clipboard"></x-button></div></div>
+                <pre><code id="code-body"><span>- Draft locally and show diffs before pushing</span></code></pre>
+              </div>
+            </section>
+          </div>
+        </div>
+        <div role="separator"></div>
+        <li data-testid="UserCell" role="listitem">
+          <div>
+            <div><div data-testid="UserAvatar-Container-_philschmid"></div></div>
+            <div>
+              <div>
+                <a role="link" href="/_philschmid"><div dir="ltr" id="author-card-name"><span><span>Philipp Schmid</span></span></div></a>
+                <a role="link" href="/_philschmid"><div dir="ltr" id="author-card-handle"><span>@_philschmid</span></div></a>
+              </div>
+              <div dir="auto" id="author-card-bio"><span>Agents and Gemini API, sharing my own views and AI news</span></div>
+            </div>
+          </div>
+        </li>
+      </article>
+    `
+    upgradeXButtons(document.body)
+
+    walkAndLabelElement(document.body, "w1", structuredClone(DEFAULT_CONFIG))
+
+    const unlabeled = ["title", "body-p", "body-h2", "author-card-bio"].filter(
+      (id) => !hasLabeledText(id),
+    )
+    expect(unlabeled).toEqual([])
+    const labeledChrome = [
+      "byline-name",
+      "byline-handle",
+      "byline-date",
+      "byline-follow",
+      "reply-count",
+      "code-lang",
+      "code-body",
+      "author-card-name",
+      "author-card-handle",
+    ].filter(hasLabeledText)
+    expect(labeledChrome).toEqual([])
   })
 
   it("labels repository descriptions in GitHub's React org repository list (issue #2483)", () => {

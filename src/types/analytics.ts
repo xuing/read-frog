@@ -1,6 +1,7 @@
 import type { LanguageTag, NoteSaveSurface } from "@read-frog/definitions"
-import type { AllProviderTypes } from "@/types/config/provider"
+import type { AllProviderTypes } from "@read-frog/providers"
 import type { TranslationMode } from "@/types/config/translate"
+import type { SiteIntroId } from "@/utils/site-intro/registry"
 
 export const ANALYTICS_FEATURE = {
   PAGE_TRANSLATION: "page_translation",
@@ -14,6 +15,12 @@ export const ANALYTICS_FEATURE = {
   NOTE_SAVE: "note_save",
   GLOSSARY: "glossary",
   WORD_ANNOTATION: "word_annotation",
+  DIFFICULT_WORDS: "difficult_words",
+  /**
+   * The side panel's Chat. A turn sends one event; under the daily throttle a
+   * day's first success and its first failure of each kind are recorded.
+   */
+  CHAT: "chat",
 } as const
 
 export type AnalyticsFeature = (typeof ANALYTICS_FEATURE)[keyof typeof ANALYTICS_FEATURE]
@@ -30,17 +37,26 @@ export const ANALYTICS_SURFACE = {
   SELECTION_TOOLBAR: "selection_toolbar",
   INPUT_TRANSLATION: "input_translation",
   TRANSLATION_HUB: "translation_hub",
+  /** The tools in the browser's side panel (Chrome, Edge) or sidebar (Firefox): Translate and Chat. */
+  SIDE_PANEL: "side_panel",
   VIDEO_SUBTITLES: "video_subtitles",
   VIDEO_SUBTITLES_AUTO: "video_subtitles_auto",
   PAGE_TRANSLATION: "page_translation",
   TTS_SETTINGS: "tts_settings",
   /** The selection toolbar's annotation mode: every selection annotates. */
   ANNOTATION_MODE: "annotation_mode",
+  /** A click on a word marked as difficult. */
+  DIFFICULT_WORDS: "difficult_words",
 } as const
 
 export type AnalyticsSurface = (typeof ANALYTICS_SURFACE)[keyof typeof ANALYTICS_SURFACE]
 
 export type AnalyticsOutcome = "success" | "failure"
+
+/** How read aloud chose its language: see src/utils/read-aloud/language.ts. */
+export const READ_ALOUD_LANGUAGE_SOURCES = ["picked", "context", "detected", "fallback"] as const
+
+export type ReadAloudLanguageSource = (typeof READ_ALOUD_LANGUAGE_SOURCES)[number]
 
 /** Why a failed attempt failed, so a broken setup can be told from a provider outage. */
 export const ANALYTICS_FAILURE_REASONS = [
@@ -84,6 +100,8 @@ export type AnalyticsBackendKind = "llm" | "non_llm" | "unknown"
 export interface FeatureProviderAnalytics {
   provider: AnalyticsProvider
   backend_kind: AnalyticsBackendKind
+  /** The Built-in AI model that ran, by its catalog id. Only on Built-in AI. */
+  built_in_ai_model?: string
 }
 
 export interface SurfaceByFeature {
@@ -95,9 +113,14 @@ export interface SurfaceByFeature {
     | "shortcut"
     | "touch_gesture"
   selection_translation: "selection_toolbar" | "context_menu" | "shortcut"
-  custom_ai_action: "selection_toolbar" | "context_menu" | "shortcut" | "video_subtitles"
+  custom_ai_action:
+    | "selection_toolbar"
+    | "context_menu"
+    | "shortcut"
+    | "video_subtitles"
+    | "difficult_words"
   input_translation: "input_translation"
-  translation_hub: "translation_hub"
+  translation_hub: "translation_hub" | "side_panel"
   video_subtitles: "video_subtitles" | "video_subtitles_auto" | "shortcut"
   text_to_speech:
     | "selection_toolbar"
@@ -105,11 +128,14 @@ export interface SurfaceByFeature {
     | "shortcut"
     | "tts_settings"
     | "translation_hub"
+    | "side_panel"
     | "video_subtitles"
   note_suggestion: "selection_toolbar"
   note_save: "selection_toolbar" | "video_subtitles"
   glossary: "page_translation" | "video_subtitles" | "selection_toolbar" | "input_translation"
   word_annotation: "selection_toolbar" | "shortcut" | "annotation_mode"
+  difficult_words: "popup" | "floating_button" | "shortcut"
+  chat: "side_panel"
 }
 
 export type FeatureUsageContext<F extends AnalyticsFeature = AnalyticsFeature> = {
@@ -129,7 +155,12 @@ export interface ObservedByFeature {
   input_translation: { char_count: number; target_language: LanguageTag }
   translation_hub: { char_count: number; target_language: LanguageTag }
   video_subtitles: { target_language: LanguageTag }
-  text_to_speech: unknown
+  text_to_speech: {
+    /** Which step of the read-aloud rule chose the language. Absent for a voice sample. */
+    language_source?: ReadAloudLanguageSource
+    /** The language read in; absent for the default voice. */
+    speech_language?: LanguageTag
+  }
   note_suggestion:
     | { action_id: "suggestion_shown" }
     | { action_id: "suggestion_accepted"; action_name: string }
@@ -144,6 +175,12 @@ export interface ObservedByFeature {
       }
   glossary: { target_language: LanguageTag }
   word_annotation: { char_count: number; target_language: LanguageTag }
+  difficult_words: { target_language: LanguageTag }
+  /**
+   * A turn: the steps that finished in it, and the tool calls in them. A stopped
+   * or cut-off step is not counted, nor the call that writes a summary.
+   */
+  chat: { step_count: number; tool_call_count: number }
 }
 
 export interface FeatureUsedEventBase extends FeatureProviderAnalytics {
@@ -161,3 +198,137 @@ export type FeatureUsedEventPropertiesFor<F extends AnalyticsFeature> = FeatureU
 export type FeatureUsedEventProperties = {
   [F in AnalyticsFeature]: FeatureUsedEventPropertiesFor<F>
 }[AnalyticsFeature]
+
+/**
+ * The prompt someone gets when Built-in AI refuses a feature they ran: `log_in` for a
+ * guest, `upgrade` for a spent pool. Ultra has no plan above it and gets no prompt.
+ */
+export const BUILT_IN_AI_PROMPT_KINDS = ["upgrade", "log_in"] as const
+
+export type BuiltInAiPromptKind = (typeof BUILT_IN_AI_PROMPT_KINDS)[number]
+
+/** A dialog where there is room for one, else a toast carrying the same button. */
+export const BUILT_IN_AI_PROMPT_PRESENTATIONS = ["dialog", "toast"] as const
+
+export type BuiltInAiPromptPresentation = (typeof BUILT_IN_AI_PROMPT_PRESENTATIONS)[number]
+
+/** Whether someone ran the feature, or it ran on its own (automatic page translation). */
+export const BUILT_IN_AI_PROMPT_TRIGGERS = ["user", "auto"] as const
+
+export type BuiltInAiPromptTrigger = (typeof BUILT_IN_AI_PROMPT_TRIGGERS)[number]
+
+/** What someone did with the prompt. `dismissed` is the dialog's only: a toast just times out. */
+export const BUILT_IN_AI_PROMPT_ACTIONS = [
+  "upgrade",
+  "log_in",
+  "machine_translation",
+  "dismissed",
+] as const
+
+export type BuiltInAiPromptAction = (typeof BUILT_IN_AI_PROMPT_ACTIONS)[number]
+
+/**
+ * The arm of the quota-wall experiment (experiment A) an account is in: `control` keeps
+ * the upgrade prompt as it was, `upgrade_first` leads with what Pro gives the feature,
+ * and `checkout` is that same prompt with its button going straight to Stripe.
+ */
+export const BUILT_IN_AI_PROMPT_VARIANTS = ["control", "upgrade_first", "checkout"] as const
+
+export type BuiltInAiPromptVariant = (typeof BUILT_IN_AI_PROMPT_VARIANTS)[number]
+
+export interface BuiltInAiPromptShownEventProperties {
+  feature: AnalyticsFeature
+  kind: BuiltInAiPromptKind
+  presentation: BuiltInAiPromptPresentation
+  trigger: BuiltInAiPromptTrigger
+  /** Only on the prompt of an account in the quota-wall experiment. */
+  variant?: BuiltInAiPromptVariant
+}
+
+/** The prompt's own `presentation` and `trigger` come along, so actions split the same way. */
+export interface BuiltInAiPromptActionEventProperties extends BuiltInAiPromptShownEventProperties {
+  action: BuiltInAiPromptAction
+}
+
+/** A Built-in AI prompt event on its way to the background, which owns the capture. */
+export type BuiltInAiPromptEvent =
+  | { event: "built_in_ai_prompt_shown"; properties: BuiltInAiPromptShownEventProperties }
+  | { event: "built_in_ai_prompt_action"; properties: BuiltInAiPromptActionEventProperties }
+
+/** What someone did with a site intro card: its button, its ×, or "Hide tips". */
+export const SITE_INTRO_ACTIONS = ["open", "close", "never"] as const
+
+export type SiteIntroAction = (typeof SITE_INTRO_ACTIONS)[number]
+
+export interface SiteIntroEventProperties {
+  intro_id: SiteIntroId
+  /** Which showing of this intro the card is, 1 or 2: whether a second one is worth it. */
+  show_count: number
+}
+
+/**
+ * A site intro card's events, built in the background, which owns the intro's record and
+ * adds the sender tab's `site_domain`. A card stays until someone closes it, so dismissed
+ * has no timeout.
+ */
+export type SiteIntroEvent =
+  | { event: "site_intro_shown"; properties: SiteIntroEventProperties }
+  | { event: "site_intro_clicked"; properties: SiteIntroEventProperties }
+  | {
+      event: "site_intro_dismissed"
+      properties: SiteIntroEventProperties & { method: Exclude<SiteIntroAction, "open"> }
+    }
+
+/**
+ * An extension experiment's two arms: `control` keeps things as they were, `test` is the
+ * change. The extension assigns the arm itself, from the install ID; PostHog only reads it
+ * from the events' `$feature/<experiment>`.
+ */
+export const EXPERIMENT_VARIANTS = ["control", "test"] as const
+
+export type ExperimentVariant = (typeof EXPERIMENT_VARIANTS)[number]
+
+/** Sent once per install and experiment, the first time the install sees its arm. */
+export interface ExperimentExposedEventProperties {
+  experiment: "subtitle-position"
+  variant: ExperimentVariant
+  /** Where PostHog's experiment reads the arm from; the same value as `variant`. */
+  "$feature/subtitle-position": ExperimentVariant
+}
+
+/**
+ * A day's use of YouTube subtitles in the subtitle-position experiment, counted on the
+ * device and sent the day after (background/subtitle-position-experiment.ts).
+ */
+export const SUBTITLE_DAILY_STATS_COUNTS = [
+  /** Seconds the video played with our subtitles on. */
+  "watch_seconds",
+  /** Words looked up from the subtitles. */
+  "word_lookups",
+  /** Notes saved from a subtitle lookup. */
+  "notes_saved",
+  /** Times the player's controls appeared, in either arm. */
+  "control_shows",
+  /** Times our subtitles moved because the controls appeared or went away. */
+  "moves",
+  /** Times someone dragged the subtitles somewhere else. */
+  "drags",
+  /** Times someone turned the subtitles off. */
+  "turned_off",
+  /** Times the video was paused and played again within 2 seconds: a missed click on a word. */
+  "quick_pause_resume",
+] as const
+
+export type SubtitleDailyStatsCount = (typeof SUBTITLE_DAILY_STATS_COUNTS)[number]
+
+export type SubtitleDailyStatsCounts = Record<SubtitleDailyStatsCount, number>
+
+export interface SubtitleDailyStatsEventProperties extends SubtitleDailyStatsCounts {
+  variant: ExperimentVariant
+  "$feature/subtitle-position": ExperimentVariant
+  /**
+   * The day counted, `YYYY-MM-DD` in Asia/Shanghai like the daily `feature_used` throttle:
+   * the event is sent a day or more later.
+   */
+  day: string
+}

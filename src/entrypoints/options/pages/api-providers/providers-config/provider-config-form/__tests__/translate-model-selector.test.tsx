@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { APIProviderConfig } from "@/types/config/provider"
+import type { APIProviderConfig } from "@read-frog/providers"
 import { useSelector } from "@tanstack/react-store"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { useEffect, useState } from "react"
@@ -41,9 +41,9 @@ const baseProviderConfig: APIProviderConfig = {
   enabled: true,
   provider: "openai",
   model: {
-    model: "gpt-5-mini",
+    model: "gpt-5.4-mini",
     isCustomModel: true,
-    customModel: "gpt-5-mini",
+    customModel: "gpt-5.4-mini",
   },
   providerOptions: undefined,
 }

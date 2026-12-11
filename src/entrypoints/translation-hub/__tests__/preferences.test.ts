@@ -21,7 +21,6 @@ vi.mock("@/utils/atoms/storage-adapter", () => ({
     set: vi.fn<(key: string, config: Config) => Promise<void>>(async (_key, config) => {
       persisted.value = structuredClone(config)
     }),
-    setMeta: vi.fn<() => Promise<void>>(async () => {}),
     watch: () => () => {},
   },
 }))
@@ -58,8 +57,8 @@ describe("Translation Hub preferences", () => {
     await first.set(selectedProviderIdsAtom, [])
     expect(openHub().get(selectedProviderIdsAtom)).toEqual([])
 
-    await first.set(selectedProviderIdsAtom, ["removed-provider", "read-frog-free-ai"])
-    expect(openHub().get(selectedProviderIdsAtom)).toEqual(["read-frog-free-ai"])
+    await first.set(selectedProviderIdsAtom, ["removed-provider", "read-frog-ai:gpt-6-luna"])
+    expect(openHub().get(selectedProviderIdsAtom)).toEqual(["read-frog-ai:gpt-6-luna"])
 
     const localId = DEFAULT_CONFIG.providersConfig.find(
       (provider) => provider.enabled && provider.provider === "microsoft-translate",

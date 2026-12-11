@@ -1,4 +1,4 @@
-import type { ProviderConfig, ProvidersConfig } from "@/types/config/provider"
+import type { ProviderConfig, ProvidersConfig } from "@read-frog/providers"
 import type { GoogleProviderConfig } from "@/types/gemini-tts"
 
 function isGoogleProviderConfig(provider: ProviderConfig): provider is GoogleProviderConfig {

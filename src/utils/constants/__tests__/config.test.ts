@@ -100,7 +100,7 @@ describe("dEFAULT_CONFIG", () => {
       expect.objectContaining({
         baseURL: "https://cn.ifapi.org/v1",
         model: {
-          model: "gpt-6-luna",
+          model: "claude-haiku-5-5",
           isCustomModel: false,
           customModel: null,
         },
@@ -112,7 +112,7 @@ describe("dEFAULT_CONFIG", () => {
     ).toEqual(
       expect.objectContaining({
         model: {
-          model: "deepseek-v4-flash",
+          model: "deepseek-flash",
           isCustomModel: false,
           customModel: null,
         },
@@ -158,9 +158,19 @@ describe("dEFAULT_CONFIG", () => {
     )
     expect(config.selectionToolbar.builtInActions.dictionary).toEqual({
       enabled: true,
-      providerId: "read-frog-free-ai",
+      providerId: "read-frog-ai:claude-haiku-5-5",
     })
     expect(config.selectionToolbar.customActions).toEqual([])
+    // Translation runs on Built-in AI; note suggestions keep their own default.
+    expect([
+      config.pageTranslation.providerId,
+      config.selectionToolbar.features.translate.providerId,
+      config.inputTranslation.providerId,
+      config.videoSubtitles.providerId,
+    ]).toEqual(Array.from({ length: 4 }, () => "read-frog-ai:claude-haiku-5-5"))
+    expect(config.selectionToolbar.noteSuggestion.providerId).toBe(
+      DEFAULT_CONFIG.selectionToolbar.noteSuggestion.providerId,
+    )
     expect(createDefaultDictionaryAction()).toEqual(
       expect.objectContaining({
         id: "default-dictionary",

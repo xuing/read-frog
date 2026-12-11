@@ -31,6 +31,12 @@ export interface PlatformConfig {
 
   controls?: ControlsConfig
 
+  /**
+   * Whether this player's subtitles take part in the subtitle-position experiment
+   * (utils/experiments/subtitle-position.ts): only the YouTube watch page's do.
+   */
+  subtitlePositionExperiment?: boolean
+
   /** Height of the translate button's box, for a controls row taller than the buttons it holds. */
   translateButtonHeight?: number
 
@@ -45,9 +51,12 @@ export interface PlatformConfig {
    */
   getVideoPageUrl?: () => string | null
 
-  createAiSubtitlesContext?: () => AiSubtitlesContext | null
+  createAiSubtitlesContext?: () => Promise<AiSubtitlesContext | null>
 
   isLiveContent?: () => Promise<boolean>
+
+  /** What a refused live request tells the reader, when it is not "live streams and their replays". */
+  liveContentMessage?: () => string
 
   /**
    * When true, the host player is showing an ad. Overlay captions for the main

@@ -1,14 +1,16 @@
+import type { APIProviderConfig, BuiltInAiProviderId } from "@read-frog/providers"
 import type { AutosaveController } from "@/components/form/autosave-controller"
-import type { APIProviderConfig } from "@/types/config/provider"
 import type { FeatureKey } from "@/utils/constants/feature-providers"
-import type { BuiltInAiProviderId } from "@/utils/constants/provider-ids"
 import type { HostedAiUpgradePlan } from "@/utils/hosted-ai/types"
-import { Icon } from "@iconify/react"
+import { findHostedAiModel, isLLMProvider } from "@read-frog/providers"
+import { IconChevronRight } from "@tabler/icons-react"
 import { useSelector } from "@tanstack/react-store"
 import { useAtomValue, useSetAtom } from "jotai"
 import { createContext, use, useState } from "react"
 import { UpgradePlanBadge } from "@/components/badges/upgrade-plan-badge"
 import { useAutosave } from "@/components/form/use-autosave"
+import { ModelIcon } from "@/components/llm-providers/model-icon"
+import { useBuiltInAiModels } from "@/components/llm-providers/use-built-in-ai-models"
 import ProviderIcon from "@/components/provider-icon"
 import { useTheme } from "@/components/providers/theme-provider"
 import {
@@ -29,13 +31,13 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/base-ui/collapsible"
 import { Switch } from "@/components/ui/base-ui/switch"
-import { isLLMProvider } from "@/types/config/provider"
 import { configAtom, configFieldsAtomMap, writeConfigAtom } from "@/utils/atoms/config"
+import { configSyncLockedAtom, isLockedAction } from "@/utils/config-sync/locked"
 import { isGeminiTTSProviderAssigned } from "@/utils/config/helpers"
 import {
   buildFeatureProviderPatch,
-  FEATURE_KEYS,
   FEATURE_PROVIDER_DEFS,
+  getAvailableFeatureKeys,
   getFeatureLabelI18nKey,
 } from "@/utils/constants/feature-providers"
 import { API_PROVIDER_ITEMS } from "@/utils/constants/providers"
@@ -43,6 +45,7 @@ import { getSelectionToolbarActions, patchSelectionToolbarAction } from "@/utils
 import { i18n } from "@/utils/i18n"
 import {
   BUILT_IN_AI_PROVIDER_LOGO,
+  getBuiltInAiModelId,
   getBuiltInAiProviderName,
 } from "@/utils/providers/provider-registry"
 import { providerSupportsTranslationOnlyMode } from "@/utils/providers/translation-only-gate"
@@ -63,6 +66,11 @@ interface ProviderIdentity {
   id: string
   logo: string
   name: string
+  /**
+   * Set for a Built-in AI model, which shows its vendor's logo with the frog
+   * on it; null when its vendor is unknown. Undefined for the user's own.
+   */
+  vendor?: string | null
 }
 
 interface ProviderEditorContextValue {
@@ -189,11 +197,14 @@ function BuiltInProvider({
   providerId: BuiltInAiProviderId
   children: React.ReactNode
 }) {
+  const { models } = useBuiltInAiModels()
+  const modelId = getBuiltInAiModelId(providerId)
   const value = useProviderEditorValue({
     identity: {
       id: providerId,
       logo: BUILT_IN_AI_PROVIDER_LOGO,
-      name: getBuiltInAiProviderName(providerId),
+      name: getBuiltInAiProviderName(providerId, models),
+      vendor: (modelId === null ? undefined : findHostedAiModel(models, modelId))?.vendor ?? null,
     },
   })
 
@@ -276,6 +287,18 @@ function Form({ children }: { children: React.ReactNode }) {
 
 function Identity() {
   const { identity } = useProviderEditor().state
+  const { theme } = useTheme()
+  if (identity.vendor !== undefined) {
+    return (
+      <ModelIcon
+        vendor={identity.vendor}
+        name={identity.name}
+        theme={theme}
+        size="base"
+        textClassName="font-medium"
+      />
+    )
+  }
   return (
     <ProviderIcon
       logo={identity.logo}
@@ -307,6 +330,11 @@ function NameField() {
       name="name"
       validators={{
         onChange: ({ value }) => {
+          // Two providers may have one name (sync keeps both of two made
+          // alike on two devices), and every save runs this check: only a
+          // name the user gives this provider here is checked.
+          const stored = providersConfig.find((provider) => provider.id === providerId)
+          if (value === stored?.name) return undefined
           const providerWithSameName = providersConfig.find(
             (provider) => provider.name === value && provider.id !== providerId,
           )
@@ -381,8 +409,7 @@ function Assignments({
   return (
     <Collapsible open={isOpen} onOpenChange={setIsOpen}>
       <CollapsibleTrigger className="flex cursor-pointer items-center gap-2 py-2 text-sm text-muted-foreground hover:text-foreground">
-        <Icon
-          icon="tabler:chevron-right"
+        <IconChevronRight
           className={cn("size-4 transition-transform duration-200", isOpen && "rotate-90")}
         />
         <span>{i18n.t("options.apiProviders.featureProviders.title")}</span>
@@ -432,30 +459,32 @@ function CompatibleFeatureAssignments() {
     return null
   }
 
-  return FEATURE_KEYS.filter(
-    (featureKey) =>
-      FEATURE_PROVIDER_DEFS[featureKey].isProvider(providerType) &&
-      // While translationOnly page mode is active, providers without markup
-      // support cannot take the page-translate assignment (translation-only-gate.ts).
-      !(
-        featureKey === "pageTranslation" &&
-        config.pageTranslation.mode === "translationOnly" &&
-        !providerSupportsTranslationOnlyMode(providerType)
-      ),
-  ).map((featureKey) => {
-    const isAssigned = FEATURE_PROVIDER_DEFS[featureKey].getProviderId(config) === providerId
-    return (
-      <AssignmentRow
-        key={featureKey}
-        checked={isAssigned}
-        onCheckedChange={(checked) => {
-          if (checked) void actions.assignFeature(featureKey)
-        }}
-      >
-        {i18n.t(getFeatureLabelI18nKey(featureKey))}
-      </AssignmentRow>
+  return getAvailableFeatureKeys(config)
+    .filter(
+      (featureKey) =>
+        FEATURE_PROVIDER_DEFS[featureKey].isProvider(providerType) &&
+        // While translationOnly page mode is active, providers without markup
+        // support cannot take the page-translate assignment (translation-only-gate.ts).
+        !(
+          featureKey === "pageTranslation" &&
+          config.pageTranslation.mode === "translationOnly" &&
+          !providerSupportsTranslationOnlyMode(providerType)
+        ),
     )
-  })
+    .map((featureKey) => {
+      const isAssigned = FEATURE_PROVIDER_DEFS[featureKey].getProviderId(config) === providerId
+      return (
+        <AssignmentRow
+          key={featureKey}
+          checked={isAssigned}
+          onCheckedChange={(checked) => {
+            if (checked) void actions.assignFeature(featureKey)
+          }}
+        >
+          {i18n.t(getFeatureLabelI18nKey(featureKey))}
+        </AssignmentRow>
+      )
+    })
 }
 
 function LanguageDetectionAssignment({
@@ -575,12 +604,17 @@ function CustomActionAssignments({
     actions,
   } = useProviderEditor()
   const config = useAtomValue(configAtom)
+  const lockedRecords = useAtomValue(configSyncLockedAtom)
 
   if (providerType && !isLLMProvider(providerType)) {
     return null
   }
 
-  return getSelectionToolbarActions(config.selectionToolbar).map((action) => {
+  // Not one a newer build changed: this build does not change it (`locked.ts`).
+  const assignable = getSelectionToolbarActions(config.selectionToolbar).filter(
+    (action) => !isLockedAction(lockedRecords, action.id),
+  )
+  return assignable.map((action) => {
     const isAssigned = action.providerId === providerId
     return (
       <AssignmentRow

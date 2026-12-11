@@ -43,6 +43,7 @@ describe("background analytics", () => {
   function createAnalytics(overrides?: {
     apiHost?: string
     apiKey?: string
+    createDistinctId?: () => string
     defaultAnalyticsEnabled?: boolean
     distinctIdOverride?: string
     featureUsageCache?: FeatureUsageCache
@@ -55,7 +56,7 @@ describe("background analytics", () => {
     return createBackgroundAnalytics({
       apiHost,
       apiKey,
-      createDistinctId: () => "generated-install-id",
+      createDistinctId: overrides?.createDistinctId ?? (() => "generated-install-id"),
       defaultAnalyticsEnabled: overrides?.defaultAnalyticsEnabled ?? true,
       distinctIdOverride: overrides?.distinctIdOverride,
       extensionVersion: "1.0.0",
@@ -155,6 +156,46 @@ describe("background analytics", () => {
     expect(storageSetItemMock).not.toHaveBeenCalled()
   })
 
+  it("records which Built-in AI model ran a feature, through the PostHog property filter", async () => {
+    storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
+
+    const { captureFeatureUsedEventInBackground } = createAnalytics()
+    await captureFeatureUsedEventInBackground({
+      feature: "page_translation",
+      surface: "popup",
+      outcome: "success",
+      latency_ms: 900,
+      ...PAGE_EVENT_FIELDS,
+      provider: "read-frog-built-in-ai",
+      backend_kind: "llm",
+      built_in_ai_model: "gpt-6.2-sol",
+    })
+
+    const expected = {
+      feature: "page_translation",
+      surface: "popup",
+      outcome: "success",
+      latency_ms: 900,
+      ...PAGE_EVENT_FIELDS,
+      provider: "read-frog-built-in-ai",
+      backend_kind: "llm",
+      built_in_ai_model: "gpt-6.2-sol",
+    }
+    expect(posthogCaptureMock).toHaveBeenCalledWith("feature_used", expected)
+
+    // The client runs before_send after capture is called: the model has to
+    // get past the filter there to reach PostHog.
+    const [event, properties] = posthogCaptureMock.mock.calls.at(-1) as [string, object]
+    const filtered = filterAnalyticsCaptureResult({
+      event,
+      properties,
+      timestamp: new Date("2026-03-16T19:02:43.960Z"),
+      uuid: "test-uuid",
+    } as unknown as CaptureResult)?.properties
+
+    expect(filtered).toEqual(expected)
+  })
+
   it("downgrades a legacy TTS message without provider fields to unknown/unknown", async () => {
     storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
 
@@ -211,6 +252,32 @@ describe("background analytics", () => {
     })
   })
 
+  it("keeps the language a reading was in and how it was chosen, and drops values it doesn't know", async () => {
+    storageGetItemMock
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce("install-123")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce("install-123")
+
+    await createAnalytics().captureFeatureUsedEventInBackground({
+      ...TTS_EVENT,
+      language_source: "picked",
+      speech_language: "nl",
+    })
+    expect(posthogCaptureMock).toHaveBeenLastCalledWith("feature_used", {
+      ...TTS_EVENT,
+      language_source: "picked",
+      speech_language: "nl",
+    })
+
+    await createAnalytics().captureFeatureUsedEventInBackground({
+      ...TTS_EVENT,
+      language_source: "guessed",
+      speech_language: "klingon",
+    } as unknown as FeatureUsedEventProperties)
+    expect(posthogCaptureMock).toHaveBeenLastCalledWith("feature_used", TTS_EVENT)
+  })
+
   it("adds the sender tab's hostname and the char count to text feature events", async () => {
     storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
 
@@ -237,6 +304,60 @@ describe("background analytics", () => {
       target_language: "ko",
       ...DEFAULT_FEATURE_PROVIDER,
       site_domain: "github.com",
+    })
+  })
+
+  it("reports where difficult words were switched on, with the reader's language and the site", async () => {
+    storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
+    const event = {
+      feature: "difficult_words",
+      surface: "floating_button",
+      outcome: "success",
+      latency_ms: 0,
+      provider: "unknown",
+      backend_kind: "unknown",
+      target_language: "zh-Hans",
+    } as const
+
+    const { captureFeatureUsedEventInBackground } = createAnalytics()
+    await captureFeatureUsedEventInBackground(event, { id: 42, url: "https://example.com/post" })
+    await captureFeatureUsedEventInBackground(
+      { ...event, surface: "selection_toolbar" } as unknown as typeof event,
+      { id: 42, url: "https://example.com/post" },
+    )
+
+    expect(posthogCaptureMock).toHaveBeenCalledTimes(1)
+    expect(posthogCaptureMock).toHaveBeenCalledWith("feature_used", {
+      ...event,
+      site_domain: "example.com",
+    })
+  })
+
+  it("reports a Chat turn with what it took and the site it was about", async () => {
+    storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
+    const event = {
+      feature: "chat",
+      surface: "side_panel",
+      outcome: "success",
+      latency_ms: 4200,
+      provider: "read-frog-built-in-ai",
+      backend_kind: "llm",
+      built_in_ai_model: "claude-haiku-5-5",
+      step_count: 3,
+      tool_call_count: 2,
+    } as const
+
+    const { captureFeatureUsedEventInBackground } = createAnalytics()
+    await captureFeatureUsedEventInBackground(event, { id: 42, url: "https://example.com/post" })
+    await captureFeatureUsedEventInBackground(
+      { ...event, step_count: "many" } as unknown as typeof event,
+      { id: 42, url: "https://example.com/post" },
+    )
+
+    expect(posthogCaptureMock).toHaveBeenCalledTimes(1)
+    expect(posthogCaptureMock).toHaveBeenCalledWith("feature_used", {
+      ...event,
+      site_domain: "example.com",
     })
   })
 
@@ -280,29 +401,33 @@ describe("background analytics", () => {
     })
   })
 
-  it("reads the ISO 639-3 codes an older content script reports as tags", async () => {
-    storageGetItemMock.mockResolvedValueOnce(true).mockResolvedValueOnce("install-123")
+  it("takes languages only as tags, not as the ISO 639-3 codes builds before tags reported", async () => {
+    storageGetItemMock.mockImplementation(async (key) =>
+      key.endsWith("analyticsInstallId") ? "install-123" : true,
+    )
 
     const { captureFeatureUsedEventInBackground } = createAnalytics()
-    await captureFeatureUsedEventInBackground({
+    const pageEvent = {
       feature: "page_translation",
       surface: "popup",
       outcome: "success",
       latency_ms: 100,
       ...PAGE_EVENT_FIELDS,
-      target_language: "cmn",
+    }
+    await captureFeatureUsedEventInBackground({
+      ...pageEvent,
+      target_language: "zh-Hans",
       source_language: "jpn",
     } as unknown as FeatureUsedEventProperties)
+    await captureFeatureUsedEventInBackground({
+      ...pageEvent,
+      target_language: "cmn",
+    } as unknown as FeatureUsedEventProperties)
 
-    expect(posthogCaptureMock).toHaveBeenCalledWith("feature_used", {
-      feature: "page_translation",
-      surface: "popup",
-      outcome: "success",
-      latency_ms: 100,
-      ...PAGE_EVENT_FIELDS,
-      target_language: "zh-Hans",
-      source_language: "ja",
-    })
+    // The source is left out, and an event without a target is dropped.
+    const { source_language: _source, ...withoutSource } = pageEvent
+    expect(posthogCaptureMock).toHaveBeenCalledTimes(1)
+    expect(posthogCaptureMock).toHaveBeenCalledWith("feature_used", withoutSource)
   })
 
   it("drops properties that the reported feature does not define", async () => {
@@ -355,6 +480,25 @@ describe("background analytics", () => {
     ).resolves.toBeUndefined()
 
     expect(posthogCaptureMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps only an event's own built_in_ai_model through the filter, and drops every other model key", () => {
+    const filtered = filterAnalyticsCaptureResult({
+      event: "feature_used",
+      properties: {
+        built_in_ai_model: "gpt-6-luna",
+        model: "private-model",
+        modelId: "private-model",
+        custom_model: "private-model",
+        nested: { built_in_ai_model: "private-model" },
+      },
+      $set: { built_in_ai_model: "private-model" },
+      timestamp: new Date("2026-03-16T19:02:43.960Z"),
+      uuid: "test-uuid",
+    } as unknown as CaptureResult) as CaptureResult & { $set?: Record<string, unknown> }
+
+    expect(filtered.properties).toEqual({ built_in_ai_model: "gpt-6-luna", nested: {} })
+    expect(filtered.$set).toEqual({})
   })
 
   it("keeps site_domain and char_count through the PostHog property filter", () => {
@@ -512,6 +656,47 @@ describe("background analytics", () => {
     })
     expect(posthogCaptureMock).toHaveBeenNthCalledWith(2, "feature_used", missingKey)
     expect(posthogCaptureMock).toHaveBeenNthCalledWith(3, "feature_used", rateLimited)
+  })
+
+  // A turn's event names the site it was about, so one event a turn would
+  // send a hostname for every question. Kept to a day's first turn, a quota
+  // used up later that day would never show.
+  it("records each Chat outcome and failure reason once a day", async () => {
+    mockEnabledAnalyticsStorage()
+    const { cache } = createMemoryFeatureUsageCache()
+    const { captureFeatureUsedEventInBackground } = createAnalytics({
+      featureUsageCache: cache,
+    })
+    const turn = {
+      feature: "chat" as const,
+      surface: "side_panel" as const,
+      latency_ms: 4200,
+      provider: "read-frog-built-in-ai" as const,
+      backend_kind: "llm" as const,
+      built_in_ai_model: "gpt-6-luna",
+      step_count: 2,
+      tool_call_count: 1,
+    }
+    const quotaUsedUp = {
+      ...turn,
+      outcome: "failure" as const,
+      failure_reason: "quota_exceeded" as const,
+    }
+    const offline = { ...quotaUsedUp, failure_reason: "network" as const }
+
+    await captureFeatureUsedEventInBackground({ ...turn, outcome: "success" })
+    await captureFeatureUsedEventInBackground({ ...turn, outcome: "success", step_count: 5 })
+    await captureFeatureUsedEventInBackground(quotaUsedUp)
+    await captureFeatureUsedEventInBackground(quotaUsedUp)
+    await captureFeatureUsedEventInBackground(offline)
+
+    expect(posthogCaptureMock).toHaveBeenCalledTimes(3)
+    expect(posthogCaptureMock).toHaveBeenNthCalledWith(1, "feature_used", {
+      ...turn,
+      outcome: "success",
+    })
+    expect(posthogCaptureMock).toHaveBeenNthCalledWith(2, "feature_used", quotaUsedUp)
+    expect(posthogCaptureMock).toHaveBeenNthCalledWith(3, "feature_used", offline)
   })
 
   it("keeps a failure reason only on failures and only when it is a known reason", async () => {
@@ -749,6 +934,296 @@ describe("background analytics", () => {
       latency_ms: 1_500,
       ...PAGE_EVENT_FIELDS,
     })
+
+    expect(posthogInitMock).not.toHaveBeenCalled()
+    expect(posthogCaptureMock).not.toHaveBeenCalled()
+  })
+
+  it("records every Built-in AI prompt and what was done about it, without the daily cache", async () => {
+    mockEnabledAnalyticsStorage()
+    const { cache } = createMemoryFeatureUsageCache()
+    const { captureBuiltInAiPromptEventInBackground } = createAnalytics({
+      featureUsageCache: cache,
+    })
+
+    const shown = {
+      event: "built_in_ai_prompt_shown",
+      properties: {
+        feature: "video_subtitles",
+        kind: "upgrade",
+        presentation: "dialog",
+        trigger: "auto",
+      },
+    } as const
+    await captureBuiltInAiPromptEventInBackground(shown)
+    await captureBuiltInAiPromptEventInBackground(shown)
+    const action = {
+      event: "built_in_ai_prompt_action",
+      properties: {
+        feature: "video_subtitles",
+        kind: "upgrade",
+        presentation: "dialog",
+        trigger: "auto",
+        action: "machine_translation",
+      },
+    } as const
+    await captureBuiltInAiPromptEventInBackground(action)
+
+    expect(posthogCaptureMock.mock.calls).toEqual([
+      ["built_in_ai_prompt_shown", shown.properties],
+      ["built_in_ai_prompt_shown", shown.properties],
+      ["built_in_ai_prompt_action", action.properties],
+    ])
+    expect(cache.getLastReportedDay).not.toHaveBeenCalled()
+  })
+
+  it("drops a malformed Built-in AI prompt event and any property it does not define", async () => {
+    mockEnabledAnalyticsStorage()
+    const { captureBuiltInAiPromptEventInBackground } = createAnalytics()
+
+    await captureBuiltInAiPromptEventInBackground({
+      event: "built_in_ai_prompt_shown",
+      properties: {
+        feature: "page_translation",
+        kind: "log_in",
+        presentation: "banner",
+        trigger: "user",
+      },
+    } as never)
+    await captureBuiltInAiPromptEventInBackground({
+      event: "built_in_ai_prompt_action",
+      properties: {
+        feature: "page_translation",
+        kind: "upgrade",
+        presentation: "toast",
+        trigger: "auto",
+        action: "upgrade",
+        url: "x",
+      },
+    } as never)
+    // An action from a content script that predates presentation and trigger.
+    await captureBuiltInAiPromptEventInBackground({
+      event: "built_in_ai_prompt_action",
+      properties: { feature: "page_translation", kind: "upgrade", action: "dismissed" },
+    } as never)
+
+    expect(posthogCaptureMock.mock.calls).toEqual([
+      [
+        "built_in_ai_prompt_action",
+        {
+          feature: "page_translation",
+          kind: "upgrade",
+          presentation: "toast",
+          trigger: "auto",
+          action: "upgrade",
+        },
+      ],
+    ])
+    expect(loggerWarnMock).toHaveBeenCalledTimes(2)
+    expect(loggerWarnMock).toHaveBeenCalledWith("Dropped an incomplete Built-in AI prompt event")
+  })
+
+  it("keeps the quota-wall experiment's variant, and drops an event with one it doesn't know", async () => {
+    mockEnabledAnalyticsStorage()
+    const { captureBuiltInAiPromptEventInBackground } = createAnalytics()
+
+    const shown = {
+      event: "built_in_ai_prompt_shown",
+      properties: {
+        feature: "page_translation",
+        kind: "upgrade",
+        presentation: "dialog",
+        trigger: "auto",
+        variant: "checkout",
+      },
+    } as const
+    const action = {
+      event: "built_in_ai_prompt_action",
+      properties: { ...shown.properties, variant: "upgrade_first", action: "upgrade" },
+    } as const
+    await captureBuiltInAiPromptEventInBackground(shown)
+    await captureBuiltInAiPromptEventInBackground(action)
+    await captureBuiltInAiPromptEventInBackground({
+      event: "built_in_ai_prompt_shown",
+      properties: { ...shown.properties, variant: "price_on_button" },
+    } as never)
+
+    expect(posthogCaptureMock.mock.calls).toEqual([
+      ["built_in_ai_prompt_shown", shown.properties],
+      ["built_in_ai_prompt_action", action.properties],
+    ])
+    expect(loggerWarnMock).toHaveBeenCalledWith("Dropped an incomplete Built-in AI prompt event")
+  })
+
+  it("does not record Built-in AI prompts when analytics is disabled", async () => {
+    storageGetItemMock.mockResolvedValue(false)
+
+    const { captureBuiltInAiPromptEventInBackground } = createAnalytics()
+    await captureBuiltInAiPromptEventInBackground({
+      event: "built_in_ai_prompt_action",
+      properties: {
+        feature: "page_translation",
+        kind: "upgrade",
+        presentation: "dialog",
+        trigger: "user",
+        action: "dismissed",
+      },
+    })
+
+    expect(posthogInitMock).not.toHaveBeenCalled()
+    expect(posthogCaptureMock).not.toHaveBeenCalled()
+  })
+
+  it("records every site intro event with the sender tab's site, unthrottled", async () => {
+    mockEnabledAnalyticsStorage()
+    const { cache } = createMemoryFeatureUsageCache()
+    const { captureSiteIntroEventInBackground } = createAnalytics({ featureUsageCache: cache })
+    const tab = { id: 7, url: "https://arxiv.org/abs/1706.03762?context=cs" }
+
+    const properties = { intro_id: "paper", show_count: 1 } as const
+    await captureSiteIntroEventInBackground({ event: "site_intro_shown", properties }, tab)
+    await captureSiteIntroEventInBackground(
+      { event: "site_intro_dismissed", properties: { ...properties, method: "never" } },
+      tab,
+    )
+    // A tab without an http(s) page adds no site.
+    await captureSiteIntroEventInBackground({ event: "site_intro_clicked", properties })
+
+    expect(posthogCaptureMock.mock.calls).toEqual([
+      ["site_intro_shown", { intro_id: "paper", show_count: 1, site_domain: "arxiv.org" }],
+      [
+        "site_intro_dismissed",
+        { intro_id: "paper", show_count: 1, method: "never", site_domain: "arxiv.org" },
+      ],
+      ["site_intro_clicked", { intro_id: "paper", show_count: 1 }],
+    ])
+    expect(cache.getLastReportedDay).not.toHaveBeenCalled()
+  })
+
+  it("sends experiment events with the arm where PostHog's experiment reads it", async () => {
+    mockEnabledAnalyticsStorage()
+    const { captureExperimentEventInBackground } = createAnalytics()
+
+    const exposed = {
+      experiment: "subtitle-position",
+      variant: "test",
+      "$feature/subtitle-position": "test",
+    } as const
+    const dailyStats = {
+      variant: "control",
+      "$feature/subtitle-position": "control",
+      day: "2026-12-09",
+      watch_seconds: 1800,
+      word_lookups: 4,
+      notes_saved: 1,
+      control_shows: 30,
+      moves: 60,
+      drags: 1,
+      turned_off: 0,
+      quick_pause_resume: 2,
+    } as const
+    await captureExperimentEventInBackground({ event: "experiment_exposed", properties: exposed })
+    // A day's counts go out later, backdated to the day they count.
+    const countedAt = new Date("2026-12-09T13:00:00.000Z")
+    await captureExperimentEventInBackground({
+      event: "subtitle_daily_stats",
+      properties: dailyStats,
+      timestamp: countedAt,
+    })
+
+    expect(posthogCaptureMock.mock.calls).toEqual([
+      ["experiment_exposed", exposed, undefined],
+      ["subtitle_daily_stats", dailyStats, { timestamp: countedAt }],
+    ])
+    // The client runs before_send after capture: every property, `$feature/…` too, has to
+    // get past the filter to reach PostHog.
+    for (const [event, properties] of posthogCaptureMock.mock.calls as [string, object][]) {
+      const filtered = filterAnalyticsCaptureResult({
+        event,
+        properties,
+        timestamp: new Date("2026-12-10T19:02:43.960Z"),
+        uuid: "test-uuid",
+      } as unknown as CaptureResult)?.properties
+      expect(filtered).toEqual(properties)
+    }
+  })
+
+  it("makes one install ID for callers that come in together on a fresh install", async () => {
+    const stored = new Map<string, unknown>([["local:analyticsEnabled", true]])
+    storageGetItemMock.mockImplementation(async (key: string) => stored.get(key))
+    storageSetItemMock.mockImplementation(async (key: string, value: unknown) => {
+      stored.set(key, value)
+    })
+    let made = 0
+    const { getAnalyticsInstallId, captureExperimentEventInBackground } = createAnalytics({
+      createDistinctId: () => `install-${++made}`,
+    })
+
+    // Two tabs' subtitles asking for their arm at once: both would read an empty slot.
+    const ids = await Promise.all([getAnalyticsInstallId(), getAnalyticsInstallId()])
+    await captureExperimentEventInBackground({
+      event: "experiment_exposed",
+      properties: {
+        experiment: "subtitle-position",
+        variant: "test",
+        "$feature/subtitle-position": "test",
+      },
+    })
+
+    expect(made).toBe(1)
+    expect(ids).toEqual(["install-1", "install-1"])
+    expect(posthogInitMock).toHaveBeenCalledWith(
+      "phc_test",
+      expect.objectContaining({ bootstrap: { distinctID: "install-1" } }),
+    )
+    expect(stored.get("local:analyticsInstallId")).toBe("install-1")
+  })
+
+  it("does not send experiment events when analytics is disabled", async () => {
+    storageGetItemMock.mockResolvedValue(false)
+
+    const { captureExperimentEventInBackground } = createAnalytics()
+    await captureExperimentEventInBackground({
+      event: "experiment_exposed",
+      properties: {
+        experiment: "subtitle-position",
+        variant: "control",
+        "$feature/subtitle-position": "control",
+      },
+    })
+
+    expect(posthogInitMock).not.toHaveBeenCalled()
+    expect(posthogCaptureMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps PostHog's flags off", async () => {
+    mockEnabledAnalyticsStorage()
+    const { captureExperimentEventInBackground } = createAnalytics()
+    await captureExperimentEventInBackground({
+      event: "experiment_exposed",
+      properties: {
+        experiment: "subtitle-position",
+        variant: "control",
+        "$feature/subtitle-position": "control",
+      },
+    })
+
+    // The extension never asks PostHog for flags: a request per service worker wake once
+    // cost about $1,000 a month. Experiments get their arm from the install ID instead.
+    expect(posthogInitMock).toHaveBeenCalledWith(
+      "phc_test",
+      expect.objectContaining({ advanced_disable_flags: true }),
+    )
+  })
+
+  it("does not record site intro events when analytics is disabled", async () => {
+    storageGetItemMock.mockResolvedValue(false)
+
+    const { captureSiteIntroEventInBackground } = createAnalytics()
+    await captureSiteIntroEventInBackground(
+      { event: "site_intro_shown", properties: { intro_id: "mcp", show_count: 2 } },
+      { id: 1, url: "https://chatgpt.com/" },
+    )
 
     expect(posthogInitMock).not.toHaveBeenCalled()
     expect(posthogCaptureMock).not.toHaveBeenCalled()

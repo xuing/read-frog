@@ -7,16 +7,18 @@ import { DEFAULT_CONFIG } from "@/utils/constants/config"
 import {
   CONTENT_LOADER_SCRIPT_FILE,
   CONTENT_RUNTIME_PARTS_WINDOW_KEY,
+  STARTED_FOR_SELECTION_WINDOW_KEY,
 } from "@/utils/content-runtime/parts"
 import { createLogger } from "@/utils/logging/logger"
 import { onMessage } from "@/utils/message"
+import { getPageTranslationEnabled } from "@/utils/page-translation-state"
 import { isSiteEnabled, SITE_CONTROL_URL_WINDOW_KEY } from "@/utils/site-control"
 import { ensureRemoteSiteRulesLoaded } from "@/utils/site-rules/active"
 import { getEffectiveSiteRule } from "@/utils/site-rules/effective"
 import { urlMatchesPattern } from "@/utils/url-pattern"
 import { isSameOriginIframeSender, resolveSiteControlUrl } from "./iframe-injection-utils"
-import { getPageTranslationEnabled } from "./page-translation-state"
 import { isSelectionToolbarHiddenInTab } from "./selection-toolbar-hidden"
+import { getTabWithoutAccessPrompt } from "./tabs-without-access-prompt"
 
 const log = createLogger("background/iframe-injection")
 
@@ -38,6 +40,8 @@ interface InjectHostContentIntoTabIframesOptions {
   requirePageTranslationEnabled?: boolean
   includeSelectionContent?: boolean
   siteControlUrlOverride?: string
+  /** For a selection already made in the frame, which the selection toolbar's trigger saw. */
+  forSelection?: boolean
 }
 
 function getDocumentInjectionKey(details: FrameInjectionDetails) {
@@ -105,11 +109,15 @@ function getParentFrameIdHint(details: object): number | undefined {
 // Runs in the frame before the loader, which takes the parts. Overlapping
 // injections into one frame (host-only, then selection) add to the parts
 // still waiting rather than replace them; the first loader runs them all.
+// A host part started for a selection already made gets the mark the side
+// panel's forwarder takes (STARTED_FOR_SELECTION_WINDOW_KEY).
 function setInjectedLoaderContext(
   siteControlUrlPropertyName: string,
   siteControlUrl: string,
   partsPropertyName: string,
   parts: string[],
+  startedForSelectionPropertyName: string,
+  startedForSelection: boolean,
 ) {
   const frameGlobal = globalThis as Record<string, unknown>
   const waiting = frameGlobal[partsPropertyName]
@@ -117,6 +125,9 @@ function setInjectedLoaderContext(
   frameGlobal[partsPropertyName] = [
     ...new Set([...(Array.isArray(waiting) ? waiting : []), ...parts]),
   ]
+  if (startedForSelection) {
+    frameGlobal[startedForSelectionPropertyName] = true
+  }
 }
 
 function getInjectionTarget(details: FrameInjectionDetails) {
@@ -226,6 +237,8 @@ async function injectHostContentIntoFrame(
           siteControlUrl,
           CONTENT_RUNTIME_PARTS_WINDOW_KEY,
           partsToInject,
+          STARTED_FOR_SELECTION_WINDOW_KEY,
+          options.forSelection === true && partsToInject.includes("host"),
         ],
       })
       await browser.scripting.executeScript({
@@ -349,6 +362,7 @@ export function setupIframeInjection() {
       await injectHostContentIntoFrame(details, frames, config, {
         includeSelectionContent: true,
         siteControlUrlOverride: tab.url,
+        forSelection: true,
       })
       // An eager rule may already be injecting this document. Its ready event
       // will replay the gesture once React is mounted.
@@ -397,7 +411,12 @@ export function setupIframeInjection() {
 
       // Read the current URL so rules survive MV3 worker restarts and follow
       // SPA navigation, without enumerating frames on ordinary pages.
-      const { url: topFrameUrl } = await browser.tabs.get(details.tabId)
+      const tab = await getTabWithoutAccessPrompt(details.tabId)
+      // Only in Safari, for a page on a site it hasn't allowed. Injecting into
+      // any frame of the page needs access to the page itself, which Safari
+      // would stop to ask the user for.
+      if (!tab) return
+      const { url: topFrameUrl } = tab
       const fullRuntimeAutoInjectUrl = isFullRuntimeAutoInjectUrl(topFrameUrl, config)
         ? topFrameUrl
         : isFullRuntimeAutoInjectUrl(details.url, config)

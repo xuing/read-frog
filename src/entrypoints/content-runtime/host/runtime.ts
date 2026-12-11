@@ -1,15 +1,21 @@
-import type { LanguageTag } from "@read-frog/definitions"
 import type { ContentScriptContext } from "#imports"
 import type { Config } from "@/types/config/config"
 import { storage } from "#imports"
-import { configSchema } from "@/types/config/config"
+import { parseConfig } from "@/utils/config/repair"
 import { CONFIG_STORAGE_KEY, DEFAULT_CONFIG } from "@/utils/constants/config"
+import {
+  getDetectedPageLanguage,
+  setDetectedPageLanguage,
+} from "@/utils/content/detected-page-language"
 import { detectPageLanguageLightweight } from "@/utils/content/page-language"
+import { isFeatureOn } from "@/utils/features"
+import { restoreSourceInCopy } from "@/utils/host/translate/dom/translation-cleanup"
 import { ensurePresetStyles } from "@/utils/host/translate/ui/style-injector"
 import { createLogger } from "@/utils/logging/logger"
 import { onMessage, sendMessage } from "@/utils/message"
 import { clearEffectiveSiteControlUrl } from "@/utils/site-control"
 import { areSamePageTranslationOrigin } from "@/utils/url"
+import { bindSidePanelSelectionForwarding } from "./bind-side-panel-selection"
 import { bindTranslationHubShortcutKey } from "./bind-translation-hub-shortcut"
 import { setupUrlChangeListener } from "./listen"
 import { closePageDiagnosisPanel, togglePageDiagnosisPanel } from "./page-diagnosis"
@@ -21,10 +27,19 @@ import { PageTranslationManager } from "./translation-control/page-translation"
 const log = createLogger("content-runtime/host/runtime")
 
 export async function bootstrapHostContent(
-  ctx: ContentScriptContext,
+  ctx: Pick<ContentScriptContext, "onInvalidated">,
   initialConfig: Config | null,
 ) {
   ensurePresetStyles(document)
+
+  // Never taken back: a newer instance of this runtime in the same world puts its own in
+  // its place, and taking this one back on invalidation could take that one. After an
+  // extension update a script injected to read the page runs in a new world. It finds
+  // none there (Chrome), or the one of a runtime the new version started (Firefox runs an
+  // extension's content scripts in the tabs that are open when it starts), which has no
+  // record of what the old runtime translated: `serializeSourceDocument`
+  // (host/translate/webpage-context) reads the page then.
+  window.__READ_FROG_RESTORE_SOURCE_IN_COPY__ = restoreSourceInCopy
 
   // No toast surface of its own: the selection UI renders the content
   // runtime's toasts (see content-runtime/selection/app.tsx).
@@ -34,7 +49,6 @@ export async function bootstrapHostContent(
 
   const preloadConfig =
     initialConfig?.pageTranslation.page.preload ?? DEFAULT_CONFIG.pageTranslation.page.preload
-  let detectedPageLanguage: { url: string; code: LanguageTag | "und" } | undefined
   let detectionGeneration = 0
   const manager = new PageTranslationManager(
     {
@@ -42,21 +56,26 @@ export async function bootstrapHostContent(
       rootMargin: `${preloadConfig.margin}px`,
       threshold: preloadConfig.threshold,
     },
-    (url) => (detectedPageLanguage?.url === url ? detectedPageLanguage.code : undefined),
+    getDetectedPageLanguage,
   )
 
   const cleanupPageTranslationTriggers = manager.registerPageTranslationTriggers()
 
-  // The tab-title switch applies to an already-translated page at once. Only
-  // the top frame owns the title, so iframes skip parsing every config write.
-  const cleanupTitleTranslationWatch =
+  // The tab-title switch applies to an already-translated page at once, and
+  // switching page translation off in simple mode takes the translations off
+  // the page. Only the top frame owns the title, so iframes skip parsing every
+  // config write; they stop when the top frame's stop reaches them.
+  const cleanupConfigWatch =
     window === window.top
       ? storage.watch<Config>(`local:${CONFIG_STORAGE_KEY}`, (config) => {
-          const parsedConfig = configSchema.safeParse(config)
-          if (parsedConfig.success) {
-            manager.setTitleTranslationEnabled(
-              parsedConfig.data.pageTranslation.page.translateTitle,
-            )
+          if (config === null) return
+          const parsedConfig = parseConfig(config).config
+          manager.setTitleTranslationEnabled(parsedConfig.pageTranslation.page.translateTitle)
+          // Not only while active: stop() also cancels a start still awaiting its
+          // checks, which would translate the page once they pass. On an idle page
+          // it does nothing.
+          if (!isFeatureOn(parsedConfig, "pageTranslation")) {
+            manager.stop()
           }
         })
       : () => {}
@@ -67,12 +86,14 @@ export async function bootstrapHostContent(
 
   const cleanupTranslationHubShortcut = await bindTranslationHubShortcutKey()
 
+  const cleanupSidePanelSelection = await bindSidePanelSelectionForwarding()
+
   const detectAndReportPageLanguage = async (url: string) => {
     const generation = ++detectionGeneration
-    detectedPageLanguage = undefined
+    setDetectedPageLanguage(undefined)
     const { detectedCodeOrUnd } = await detectPageLanguageLightweight()
     if (generation === detectionGeneration && url === window.location.href) {
-      detectedPageLanguage = { url, code: detectedCodeOrUnd }
+      setDetectedPageLanguage({ url, code: detectedCodeOrUnd })
     }
     void sendMessage("reportDetectedPageLanguage", { url, detectedCodeOrUnd })
   }
@@ -92,7 +113,7 @@ export async function bootstrapHostContent(
   const handleUrlChange = async (from: string, to: string) => {
     if (from !== to) {
       detectionGeneration += 1
-      detectedPageLanguage = undefined
+      setDetectedPageLanguage(undefined)
       log.debug("URL changed", { from, to })
       if (manager.isActive) {
         if (areSamePageTranslationOrigin(from, to)) {
@@ -165,10 +186,11 @@ export async function bootstrapHostContent(
     cleanupUrlListener()
     teardownNodeTranslation()
     cleanupPageTranslationTriggers()
-    cleanupTitleTranslationWatch()
+    cleanupConfigWatch()
     cleanupTranslationShortcut()
     cleanupTranslationModeShortcut()
     cleanupTranslationHubShortcut()
+    cleanupSidePanelSelection()
     cleanupTranslationStateListener()
     cleanupFrameTranslationStateListener()
     cleanupDetectedLanguageRefreshListener()

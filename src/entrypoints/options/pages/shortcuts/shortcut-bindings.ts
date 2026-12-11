@@ -1,4 +1,7 @@
 import type { Config } from "@/types/config/config"
+import type { SidePanelCommandId } from "@/utils/constants/side-panel-commands"
+import type { SidePanelShortcuts } from "@/utils/side-panel-shortcuts"
+import { getDifficultWordsShortcut } from "@/utils/constants/difficult-words"
 import {
   getAnnotationModeShortcut,
   getAnnotationShortcut,
@@ -19,14 +22,28 @@ export function getActionShortcutId(actionId: string) {
   return `action-shortcut-${actionId}`
 }
 
+export const SIDE_PANEL_SHORTCUT_IDS: Record<SidePanelCommandId, string> = {
+  panel: "side-panel-shortcut",
+  translate: "side-panel-translate-shortcut",
+}
+
 /**
  * Every key combination Read Frog listens for on a page. They all hear the same keystrokes, so
- * two of them on one key would both run. Hover translation is in only while it uses a custom
- * shortcut: its other hotkeys are a single key or a long press, not a combination.
+ * two of them on one key would both run. Hover translation and input translation are in only
+ * while they use a custom shortcut: their other hotkeys are a single key, a long press or three
+ * spaces, not a combination. Difficult
+ * words is in only for an account that can use it: the page listens for its key only then.
+ *
+ * The side panel's keys are the browser's (`sidePanel`, null until read): the browser takes
+ * them before the page sees them, so a page key on the same keys never runs.
  */
-export function getShortcutBindings(config: Config): ShortcutBinding[] {
+export function getShortcutBindings(
+  config: Config,
+  { difficultWords, sidePanel }: { difficultWords: boolean; sidePanel?: SidePanelShortcuts | null },
+): ShortcutBinding[] {
   const { features } = config.selectionToolbar
   const { node } = config.pageTranslation
+  const { inputTranslation } = config
   return [
     {
       id: "page-translation-shortcut",
@@ -38,6 +55,15 @@ export function getShortcutBindings(config: Config): ShortcutBinding[] {
       title: i18n.t("options.shortcuts.translationMode.title"),
       shortcut: config.pageTranslation.modeShortcut,
     },
+    ...(difficultWords
+      ? [
+          {
+            id: "difficult-words-shortcut",
+            title: i18n.t("options.shortcuts.difficultWords.title"),
+            shortcut: getDifficultWordsShortcut(config.difficultWords),
+          },
+        ]
+      : []),
     {
       id: "selection-translation-shortcut",
       title: i18n.t("options.shortcuts.selectionTranslation.title"),
@@ -72,6 +98,15 @@ export function getShortcutBindings(config: Config): ShortcutBinding[] {
           },
         ]
       : []),
+    ...(inputTranslation.hotkey === "custom"
+      ? [
+          {
+            id: "input-translation-shortcut",
+            title: i18n.t("options.shortcuts.inputTranslation.title"),
+            shortcut: inputTranslation.shortcut,
+          },
+        ]
+      : []),
     {
       id: "translation-hub-shortcut",
       title: i18n.t("options.shortcuts.translationHub.title"),
@@ -82,6 +117,20 @@ export function getShortcutBindings(config: Config): ShortcutBinding[] {
       title: action.name,
       shortcut: action.shortcut ?? "",
     })),
+    ...(sidePanel
+      ? [
+          {
+            id: SIDE_PANEL_SHORTCUT_IDS.panel,
+            title: i18n.t("options.shortcuts.sidePanel.panel.title"),
+            shortcut: sidePanel.panel.shortcut,
+          },
+          {
+            id: SIDE_PANEL_SHORTCUT_IDS.translate,
+            title: i18n.t("options.shortcuts.sidePanel.translate.title"),
+            shortcut: sidePanel.translate.shortcut,
+          },
+        ]
+      : []),
   ]
 }
 

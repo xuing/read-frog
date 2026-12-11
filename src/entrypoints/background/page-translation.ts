@@ -1,9 +1,8 @@
 import type { WebPagePromptContext } from "@/types/content"
 import type TranslationCache from "@/utils/db/dexie/tables/translation-cache"
 import type { SerializableProviderRef } from "@/utils/providers/provider-ref"
+import { isLLMProviderConfig } from "@read-frog/providers"
 import { browser } from "#imports"
-import { isLLMProviderConfig } from "@/types/config/provider"
-import { normalizeLanguageConfig } from "@/utils/config/languages"
 import { isNoTranslationSentinel } from "@/utils/constants/prompt"
 import { cleanText } from "@/utils/content/utils"
 import { db } from "@/utils/db/dexie/db"
@@ -60,7 +59,12 @@ async function getValidatedCachedTranslation(
 /** Which service answered, for the log; never its config, which holds the key. */
 function describeProvider(providerRef: SerializableProviderRef): Record<string, string | null> {
   if (providerRef.kind === "system") {
-    return { provider: providerRef.providerId, modelTier: providerRef.modelTier }
+    return {
+      provider: providerRef.providerId,
+      model: providerRef.model,
+      modelTier: providerRef.modelTier,
+      reasoning: providerRef.reasoning,
+    }
   }
   const { config } = providerRef
   if (!isLLMProviderConfig(config)) return { provider: config.provider }
@@ -78,7 +82,7 @@ export function setupPageTranslationHandlers(): void {
     const {
       data: {
         text,
-        langConfig: sentLangConfig,
+        langConfig,
         providerRef,
         scheduleAt,
         hash,
@@ -94,7 +98,6 @@ export function setupPageTranslationHandlers(): void {
         glossaryRevision,
       },
     } = message
-    const langConfig = normalizeLanguageConfig(sentLangConfig)
     const scope = buildTranslationScopeKey(message.sender, sessionId)
 
     const validateHtmlAttributeMarkers =

@@ -2,6 +2,7 @@ import { browser } from "#imports"
 import { ANNOTATION_HOST_ATTRIBUTE } from "@/utils/annotate/styles"
 import { REACT_SHADOW_HOST_CLASS } from "@/utils/constants/dom-labels"
 import { PROTECTED_HOST_ATTRIBUTE } from "@/utils/select-all"
+import { readPdfTextLayerSelection } from "./pdf-text-layer"
 
 export interface SelectionRangeSnapshot {
   startContainer: Node
@@ -26,6 +27,17 @@ export interface SelectionSnapshot {
    * them around the control element), so context is built from this instead.
    */
   textControl?: TextControlSelectionSnapshot
+  /**
+   * Set for a selection relayed from another frame (the ebook reader), which
+   * has no ranges in this one: where it ended, in this frame's viewport.
+   */
+  anchor?: { x: number; y: number }
+  /**
+   * Set for text from another frame (the ebook reader's book), relayed or
+   * taken from a context menu opened there: this page's language says
+   * nothing about it.
+   */
+  fromOtherFrame?: boolean
 }
 
 export interface ContextSnapshot {
@@ -121,6 +133,16 @@ const PARAGRAPH_DISPLAY_VALUES = new Set([
 
 export function normalizeSelectedText(value: string | null | undefined) {
   return value?.replace(ZERO_WIDTH_CHAR_REGEX, "").trim() ?? ""
+}
+
+// A context menu's selection text and the same selection read here can differ
+// in whitespace, such as line breaks, and in zero-width characters, which the
+// ebook reader strips.
+const COMPARABLE_ZERO_WIDTH_CHAR_REGEX = /[\u200B-\u200D\uFEFF]/g
+
+/** Text to compare two readings of a selection by. */
+export function toComparableSelectionText(text: string) {
+  return text.replace(COMPARABLE_ZERO_WIDTH_CHAR_REGEX, "").replace(WHITESPACE_REGEX, " ").trim()
 }
 
 function normalizeParagraphText(value: string) {
@@ -376,6 +398,25 @@ export function readSelectionSnapshot(selection: Selection | null): SelectionSna
   return rememberingClosedShadowRoots(() => readSelection(selection))
 }
 
+/**
+ * Whether a node is part of Read Frog's own UI on the page, by the marks on its shadow hosts:
+ * text there, such as a translation in the selection popover, is no part of the page.
+ */
+export function isInReadFrogUi(node: Node | null): boolean {
+  let current = node
+  while (current) {
+    const element = current instanceof Element ? current : current.parentElement
+    if (element?.closest(READ_FROG_UI_HOST_SELECTOR)) {
+      return true
+    }
+
+    const root = current.getRootNode()
+    current = root instanceof ShadowRoot ? root.host : null
+  }
+
+  return false
+}
+
 function readSelection(selection: Selection | null): SelectionSnapshot | null {
   if (!selection) {
     return null
@@ -386,12 +427,15 @@ function readSelection(selection: Selection | null): SelectionSnapshot | null {
   const textControl = readTextControlSelection()
   // A text control's text is in its value, out of the ranges' reach. Where our
   // own reading finds nothing, the browser's text is kept, so a selection whose
-  // string has text always has a snapshot.
+  // string has text always has a snapshot. Text in a pdf.js text layer is read
+  // by where it is on the page, which mends the lines the browser keeps apart.
   const browserText = normalizeSelectedText(selection.toString())
-  const text =
-    !textControl && ranges.some((range) => needsOwnReading(range, browserText))
-      ? readRangesText(ranges) || browserText
-      : browserText
+  const text = textControl
+    ? browserText
+    : readPdfTextLayerSelection(ranges)?.text ||
+      (ranges.some((range) => needsOwnReading(range, browserText))
+        ? readRangesText(ranges) || browserText
+        : browserText)
 
   if (text === "" || ranges.length === 0) {
     return null
@@ -1132,9 +1176,12 @@ function buildContext(selection: SelectionSnapshot | null): ContextSnapshot | nu
     return null
   }
 
+  // A pdf.js text layer has no paragraphs in its DOM, so they are rebuilt from
+  // where its text is on the page.
   const paragraphs = selection.textControl
     ? collectTextControlParagraphs(selection.textControl)
-    : collectParagraphOwners(selection.ranges).map(extractOwnerText).filter(Boolean)
+    : (readPdfTextLayerSelection(selection.ranges)?.paragraphs ??
+      collectParagraphOwners(selection.ranges).map(extractOwnerText).filter(Boolean))
 
   if (paragraphs.length === 0) {
     return {

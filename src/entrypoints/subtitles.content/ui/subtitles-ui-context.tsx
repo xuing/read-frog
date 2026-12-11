@@ -1,5 +1,5 @@
+import type { SubtitlesProvidersAdapter } from "@/entrypoints/subtitles.content/adapter/subtitles-providers-adapter"
 import type { ControlsConfig } from "@/entrypoints/subtitles.content/platforms"
-import type { SubtitlesProvidersAdapter } from "@/entrypoints/subtitles.content/universal-adapter"
 import type { Config } from "@/types/config/config"
 import type { SubtitlesPlatform } from "@/types/config/subtitles"
 import { QueryClientProvider } from "@tanstack/react-query"
@@ -24,6 +24,8 @@ interface SubtitlesUIContextValue {
   downloadSourceSubtitles: () => Promise<void>
   downloadTranslatedSubtitles: () => Promise<void>
   controlsConfig?: ControlsConfig
+  /** Whether the subtitle-position experiment covers these subtitles. */
+  subtitlePositionExperiment?: boolean
   embedded?: boolean
   openBelow?: boolean
   containerShrinkRatio?: (container: HTMLElement) => number | null
@@ -64,6 +66,7 @@ export function SubtitlesProviders({
       downloadSourceSubtitles: adapter.downloadSourceSubtitles,
       downloadTranslatedSubtitles: adapter.downloadTranslatedSubtitles,
       controlsConfig: adapter.getControlsConfig(),
+      subtitlePositionExperiment: adapter.subtitlePositionExperiment,
       embedded: adapter.embedded,
       openBelow,
       containerShrinkRatio: adapter.containerShrinkRatio,

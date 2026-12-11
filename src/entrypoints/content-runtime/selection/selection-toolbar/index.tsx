@@ -3,11 +3,12 @@ import type {
   EbookBridgeSelectionPayload,
 } from "@read-frog/definitions"
 import type { ModalDialogHostController } from "./modal-dialog-host"
+import type { SelectionVerticalBounds } from "./positioning"
 import type { DeferredSelectionOpenDetail } from "@/utils/constants/selection"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { ANALYTICS_SURFACE } from "@/types/analytics"
-import { configFieldsAtomMap } from "@/utils/atoms/config"
+import { configAtom } from "@/utils/atoms/config"
 import { NOTRANSLATE_CLASS } from "@/utils/constants/dom-labels"
 import {
   DEFERRED_SELECTION_OPEN_EVENT,
@@ -21,7 +22,10 @@ import {
   SELECTION_CONTENT_OVERLAY_ROOT_ATTRIBUTE,
 } from "@/utils/constants/selection-overlay-layers"
 import { getEbookNoteOrigin } from "@/utils/note-origin"
-import { getSelectionToolbarItems } from "@/utils/selection-toolbar-items"
+import {
+  getSelectionToolbarItems,
+  hasSelectionToolbarMoreMenu,
+} from "@/utils/selection-toolbar-items"
 import { cn } from "@/utils/styles/utils"
 import { urlMatchesPattern } from "@/utils/url-pattern"
 import { useAnnotation } from "../annotation/provider"
@@ -234,6 +238,10 @@ export function SelectionToolbar() {
   const selectionStartRef = useRef<{ x: number; y: number } | null>(null) // store selection start position
   const selectionDirectionRef = useRef<SelectionDirection>(SelectionDirection.BOTTOM_RIGHT) // store selection direction
   const selectionAnchorTrackerRef = useRef<ReturnType<typeof createSelectionAnchorTracker>>(null)
+  // How far the selection reaches up and down, which a toolbar pinned above or
+  // below it clears. Remeasured with the anchor; kept while the selection has
+  // no geometry, like the anchor.
+  const selectionBoundsRef = useRef<SelectionVerticalBounds | null>(null)
   const selectionScrollTargetsRef = useRef<Array<Element | ShadowRoot>>([])
   const modalDialogHostControllerRef = useRef<ModalDialogHostController>(null)
   const isPointerDownInsideOverlayRef = useRef(false)
@@ -241,21 +249,28 @@ export function SelectionToolbar() {
   const [isSelectionToolbarOpen, setIsSelectionToolbarOpen] = useAtom(isSelectionToolbarOpenAtom)
   const setSelectionState = useSetAtom(setSelectionStateAtom)
   const clearSelectionState = useSetAtom(clearSelectionStateAtom)
-  const selectionToolbar = useAtomValue(configFieldsAtomMap.selectionToolbar)
+  const config = useAtomValue(configAtom)
+  const { selectionToolbar } = config
+  const placement = selectionToolbar.placement
   const isHiddenUntilReload = useAtomValue(isSelectionToolbarHiddenUntilReloadAtom)
-  const isHiddenOnPage =
+  // Hidden from its × menu or its options page: the toolbar stops opening, and
+  // its keys and the context menu still work. Simple mode's switch is what turns
+  // all of them off.
+  const isHidden =
+    !selectionToolbar.visible ||
     isHiddenUntilReload ||
     selectionToolbar.disabledSelectionToolbarPatterns?.some((pattern) =>
       urlMatchesPattern(window.location.href, pattern),
     )
   const annotation = useAnnotation()
   // With nothing pinned the toolbar still shows its "more" menu; with nothing
-  // enabled — and the annotation slot off — there is nothing to show.
-  const enabledItems = getSelectionToolbarItems(selectionToolbar).filter((item) => item.enabled)
-  const hasAnyEnabledItem = enabledItems.length > 0 || annotation.enabled
-  const hasAnyPinnedItem = enabledItems.some((item) => item.pinned)
+  // shown — and the annotation slot off — there is nothing to show.
+  const shownItems = getSelectionToolbarItems(config).filter((item) => item.shown)
+  const hasAnyShownItem = shownItems.length > 0 || annotation.enabled
+  const hasAnyPinnedItem = shownItems.some((item) => item.pinned)
+  const hasMoreMenu = hasSelectionToolbarMoreMenu(config)
   const isSelectionToolbarVisible =
-    isSelectionToolbarOpen && selectionToolbar.enabled && !isHiddenOnPage && hasAnyEnabledItem
+    isSelectionToolbarOpen && selectionToolbar.enabled && !isHidden && hasAnyShownItem
   const reveal = useAnnotateReveal(tooltipRef, isSelectionToolbarVisible)
   // In annotation mode a selection is annotated where it is made; the toolbar
   // never opens for it. Selections in text controls have nothing to annotate.
@@ -315,6 +330,7 @@ export function SelectionToolbar() {
 
         if (measurement.status === "invalid") {
           selectionAnchorTrackerRef.current = null
+          selectionBoundsRef.current = null
           selectionScrollTargetsRef.current = []
           selectionPositionRef.current = null
           clearSelectionState()
@@ -324,6 +340,9 @@ export function SelectionToolbar() {
 
         selectionAnchorTrackerRef.current = measurement.tracker
         selectionPositionRef.current = measurement.anchor
+        if (measurement.bounds) {
+          selectionBoundsRef.current = measurement.bounds
+        }
       }
 
       const nextSelectionPosition = selectionPositionRef.current
@@ -341,13 +360,15 @@ export function SelectionToolbar() {
         },
         viewport,
         MARGIN,
+        placement,
+        selectionBoundsRef.current,
       )
       const hostPosition = viewportPointToHostPoint(viewportPosition, viewportHost)
 
       tooltip.style.top = `${hostPosition.y}px`
       tooltip.style.left = `${hostPosition.x}px`
     },
-    [clearSelectionState, isSelectionToolbarVisible, setIsSelectionToolbarOpen],
+    [clearSelectionState, isSelectionToolbarVisible, placement, setIsSelectionToolbarOpen],
   )
 
   useLayoutEffect(() => {
@@ -458,7 +479,8 @@ export function SelectionToolbar() {
         if (selectionSnapshot) {
           if (annotateInMode(selectionSnapshot)) return
           preserveSelectionStateRef.current = false
-          // Enter a native modal's top layer before React measures or shows the toolbar.
+          // Enter a native modal's top layer (a modal dialog, or the element in
+          // fullscreen) before React measures or shows the toolbar.
           placeHostForSelection(selectionSnapshot.ranges)
           setSelectionState({
             selection: selectionSnapshot,
@@ -483,6 +505,7 @@ export function SelectionToolbar() {
             selectionSnapshot.ranges,
             selectionPosition,
           )
+          selectionBoundsRef.current = null
           selectionScrollTargetsRef.current = collectSelectionScrollTargets(
             selectionSnapshot.ranges,
           )
@@ -514,10 +537,26 @@ export function SelectionToolbar() {
       selectionStartRef.current = { x: e.clientX, y: e.clientY }
       selectionPositionRef.current = null
       selectionAnchorTrackerRef.current = null
+      selectionBoundsRef.current = null
       selectionScrollTargetsRef.current = []
 
       clearSelectionState()
       setIsSelectionToolbarOpen(false)
+    }
+
+    // A press in an overlay doesn't always bubble up to handleMouseDown: the
+    // subtitle word card stops its presses inside a fullscreen player, so that
+    // the player doesn't take them. On its way down every press passes here.
+    const handleMouseDownCapture = (e: MouseEvent) => {
+      if (e.button === 2) {
+        return
+      }
+
+      const overlayShadowRoot = getSelectionOverlayShadowRoot(tooltipContainerRef.current)
+      if (isMouseEventInsideSelectionOverlay(e, tooltipContainerRef.current, overlayShadowRoot)) {
+        isPointerDownInsideOverlayRef.current = true
+        preserveSelectionStateRef.current = true
+      }
     }
 
     const handleSelectionChange = () => {
@@ -549,6 +588,7 @@ export function SelectionToolbar() {
         clearSelectionState()
         selectionPositionRef.current = null
         selectionAnchorTrackerRef.current = null
+        selectionBoundsRef.current = null
         selectionScrollTargetsRef.current = []
         // Don't hide toolbar when dropdown is open to prevent unwanted dismissal
         // (Firefox clears selection when dropdown gains focus)
@@ -571,6 +611,7 @@ export function SelectionToolbar() {
 
     document.addEventListener("mouseup", handleMouseUp)
     document.addEventListener("mousedown", handleMouseDown)
+    document.addEventListener("mousedown", handleMouseDownCapture, { capture: true })
     document.addEventListener("selectionchange", handleSelectionChange)
     window.addEventListener(DEFERRED_SELECTION_OPEN_EVENT, handleDeferredSelection)
     window.__READ_FROG_SELECTION_TOOLBAR_READY__ = true
@@ -581,6 +622,7 @@ export function SelectionToolbar() {
       window.removeEventListener(DEFERRED_SELECTION_OPEN_EVENT, handleDeferredSelection)
       document.removeEventListener("mouseup", handleMouseUp)
       document.removeEventListener("mousedown", handleMouseDown)
+      document.removeEventListener("mousedown", handleMouseDownCapture, { capture: true })
       document.removeEventListener("selectionchange", handleSelectionChange)
     }
   }, [clearSelectionState, placeHostForSelection, setIsSelectionToolbarOpen, setSelectionState])
@@ -608,7 +650,7 @@ export function SelectionToolbar() {
 
       preserveSelectionStateRef.current = false
       setSelectionState({
-        selection: { text: detail.text, ranges: [] },
+        selection: { text: detail.text, ranges: [], anchor: detail.anchor, fromOtherFrame: true },
         context: {
           text: paragraphs.join("\n\n"),
           paragraphs,
@@ -619,6 +661,11 @@ export function SelectionToolbar() {
       selectionDirectionRef.current = EXTERNAL_SELECTION_DIRECTION_MAP[detail.direction]
       selectionPositionRef.current = detail.anchor
       selectionAnchorTrackerRef.current = null
+      // The reader sends the selection's box in this frame's viewport.
+      selectionBoundsRef.current = {
+        top: detail.rect.top,
+        bottom: detail.rect.top + detail.rect.height,
+      }
       selectionScrollTargetsRef.current = []
       setIsSelectionToolbarOpen(true)
       // Force a reposition: the toolbar may already be open, in which case the
@@ -636,6 +683,7 @@ export function SelectionToolbar() {
       clearSelectionState()
       selectionPositionRef.current = null
       selectionAnchorTrackerRef.current = null
+      selectionBoundsRef.current = null
       selectionScrollTargetsRef.current = []
       // Don't hide toolbar when dropdown is open to prevent unwanted dismissal
       if (!dropdownOpenRef.current) setIsSelectionToolbarOpen(false)
@@ -665,7 +713,7 @@ export function SelectionToolbar() {
       )}
       {...{ [SELECTION_CONTENT_OVERLAY_ROOT_ATTRIBUTE]: "" }}
     >
-      {selectionToolbar.enabled && !isHiddenOnPage && hasAnyEnabledItem && (
+      {selectionToolbar.enabled && !isHidden && hasAnyShownItem && (
         <div
           ref={tooltipRef}
           inert={!isSelectionToolbarVisible}
@@ -710,14 +758,19 @@ export function SelectionToolbar() {
               {annotation.enabled && (
                 <>
                   <AnnotateButton onPointerEnter={reveal.openReveal} />
-                  <div className="w-px shrink-0 self-stretch bg-border" />
+                  {/* Only with something after it: annotation can be all the bar has. */}
+                  {(hasAnyPinnedItem || hasMoreMenu) && (
+                    <div className="w-px shrink-0 self-stretch bg-border" />
+                  )}
                 </>
               )}
               <div className="no-scrollbar flex max-w-105 items-center overflow-x-auto overflow-y-hidden scroll-driven:scroll-fade-x">
                 <SelectionToolbarPinnedItems />
               </div>
-              {hasAnyPinnedItem && <div className="w-px shrink-0 self-stretch bg-border" />}
-              <SelectionToolbarMoreMenu />
+              {hasAnyPinnedItem && hasMoreMenu && (
+                <div className="w-px shrink-0 self-stretch bg-border" />
+              )}
+              {hasMoreMenu && <SelectionToolbarMoreMenu />}
             </div>
           </div>
           {/* Outside the surface, which is positioned now, yet as faded as the

@@ -11,9 +11,9 @@ import type {
   GoogleProviderConfig,
 } from "@/types/gemini-tts"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
+import { getProviderHeadersWithOverride, PROVIDER_URL_PLACEHOLDERS } from "@read-frog/providers"
 import { APICallError, generateSpeech, NoSpeechGeneratedError, RetryError } from "ai"
-import { PROVIDER_URL_PLACEHOLDERS } from "@/utils/constants/providers"
-import { getProviderHeadersWithOverride } from "@/utils/providers/headers"
+import { PROVIDER_ATTRIBUTION } from "@/utils/constants/providers"
 
 const GEMINI_API_DEFAULT_BASE_URL = PROVIDER_URL_PLACEHOLDERS.google!
 const VOICES_PAGE_SIZE = 1000
@@ -54,7 +54,11 @@ function getConnection(providerConfig: GoogleProviderConfig) {
   return {
     apiKey: providerConfig.apiKey?.trim() ?? "",
     baseURL: providerConfig.baseURL?.trim() || undefined,
-    headers: getProviderHeadersWithOverride(providerConfig.provider, providerConfig.headers),
+    headers: getProviderHeadersWithOverride(
+      providerConfig.provider,
+      providerConfig.headers,
+      PROVIDER_ATTRIBUTION,
+    ),
   }
 }
 

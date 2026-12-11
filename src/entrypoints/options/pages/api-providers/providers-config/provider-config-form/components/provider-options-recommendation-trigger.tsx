@@ -1,5 +1,6 @@
 import type { JSONValue } from "ai"
-import { Icon } from "@iconify/react"
+import { getRecommendedProviderOptionsMatch } from "@read-frog/providers"
+import { IconSparkles } from "@tabler/icons-react"
 import { dequal } from "dequal"
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/base-ui/button"
@@ -13,7 +14,6 @@ import {
 } from "@/components/ui/base-ui/popover"
 import { JSONCodeEditor } from "@/components/ui/json-code-editor"
 import { i18n } from "@/utils/i18n"
-import { getRecommendedProviderOptionsMatch } from "@/utils/providers/options"
 import { cn } from "@/utils/styles/utils"
 
 interface ProviderOptionsRecommendationTriggerProps {
@@ -140,7 +140,7 @@ export function ProviderOptionsRecommendationTrigger({
           />
         }
       >
-        <Icon icon="tabler:sparkles" className="size-3.5" />
+        <IconSparkles className="size-3.5" />
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 gap-3">
         <PopoverHeader>

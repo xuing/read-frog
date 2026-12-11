@@ -1,6 +1,7 @@
 import type { Browser } from "#imports"
 import type { Config } from "@/types/config/config"
 import { browser, storage } from "#imports"
+import { env } from "@/env"
 import { ANALYTICS_FEATURE, ANALYTICS_SURFACE } from "@/types/analytics"
 import { createFeatureUsageContext } from "@/utils/analytics"
 import { CONFIG_STORAGE_KEY } from "@/utils/constants/config"
@@ -15,12 +16,18 @@ import {
   MENU_ID_SELECTION_READ_ALOUD,
   MENU_ID_SELECTION_TRANSLATE,
   MENU_ID_TRANSLATE,
+  PAGE_CONTEXT_MENU_ITEM_FEATURES,
 } from "@/utils/context-menu"
+import { isFeatureOn, isShown } from "@/utils/features"
 import { i18n } from "@/utils/i18n"
 import { createLogger } from "@/utils/logging/logger"
 import { sendMessage } from "@/utils/message"
+import {
+  getPageTranslationEnabled,
+  setPageTranslationEnabled,
+} from "@/utils/page-translation-state"
 import { ensureInitializedConfig } from "./config"
-import { getPageTranslationEnabled, setPageTranslationEnabled } from "./page-translation-state"
+import { queryTabsWithoutAccessPrompt } from "./tabs-without-access-prompt"
 
 const log = createLogger("background/context-menu")
 
@@ -64,7 +71,10 @@ export function registerContextMenuListeners(waitUntilReady: () => Promise<void>
 
         if (!Number.isNaN(tabId)) {
           // Only update menu if this is the active tab
-          const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true })
+          const [activeTab] = await queryTabsWithoutAccessPrompt({
+            active: true,
+            currentWindow: true,
+          })
           if (activeTab?.id === tabId) {
             const newValue = change.newValue as { enabled: boolean } | undefined
             await updateTranslateMenuTitle(tabId, newValue?.enabled)
@@ -99,20 +109,22 @@ async function updateContextMenuItems(config: Config) {
   // Remove all existing menu items first
   await browser.contextMenus.removeAll()
 
-  if (config.contextMenu.enabled) {
-    browser.contextMenus.create({
-      id: MENU_ID_TRANSLATE,
-      title: i18n.t("contextMenu.translate"),
-      contexts: ["page"],
-    })
+  if (isFeatureOn(config, "contextMenu")) {
+    if (isShown(config, PAGE_CONTEXT_MENU_ITEM_FEATURES)) {
+      browser.contextMenus.create({
+        id: MENU_ID_TRANSLATE,
+        title: i18n.t("contextMenu.translate"),
+        contexts: ["page"],
+      })
+    }
 
-    for (const item of getSelectionContextMenuItems(config.selectionToolbar)) {
+    for (const item of getSelectionContextMenuItems(config)) {
       browser.contextMenus.create({ ...item, contexts: ["selection"] })
     }
   }
 
   // Update translate menu title for current tab
-  const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true })
+  const [activeTab] = await queryTabsWithoutAccessPrompt({ active: true, currentWindow: true })
   if (activeTab?.id) {
     await updateTranslateMenuTitle(activeTab.id)
   }
@@ -125,7 +137,7 @@ async function updateContextMenuItems(config: Config) {
  */
 async function updateTranslateMenuTitle(tabId: number, enabled?: boolean) {
   const config = await ensureInitializedConfig()
-  if (!config?.contextMenu.enabled) {
+  if (!config || !isShown(config, PAGE_CONTEXT_MENU_ITEM_FEATURES)) {
     return
   }
 
@@ -194,6 +206,46 @@ function warnMenuActionNotDelivered(error: unknown) {
 }
 
 /**
+ * Whether the menu was opened in a book section of the readfrog.app ebook
+ * reader: a blob: frame the site made (see isReadFrogEbookSection). Only its
+ * URL is known here.
+ */
+function isReadFrogEbookSectionFrame(frameUrl: string | undefined) {
+  if (!frameUrl?.startsWith("blob:")) {
+    return false
+  }
+
+  try {
+    return env.WXT_OFFICIAL_SITE_ORIGINS.includes(new URL(frameUrl).origin)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A selection action goes to the frame the menu was opened in, whose toolbar
+ * holds the selection. A book section has no toolbar: the reader relays its
+ * selections to the top frame's, so the action goes there, marked as coming
+ * from the book. The top frame never saw that right-click, so it acts on the
+ * relayed selection, not on its own.
+ */
+function getSelectionActionDelivery(
+  info: Browser.contextMenus.OnClickData,
+  tabId: number,
+  selectionText: string,
+) {
+  if (typeof info.frameId !== "number") {
+    return { target: tabId, data: { selectionText } }
+  }
+
+  if (isReadFrogEbookSectionFrame(info.frameUrl)) {
+    return { target: { tabId, frameId: 0 }, data: { selectionText, fromEbookSection: true } }
+  }
+
+  return { target: { tabId, frameId: info.frameId }, data: { selectionText } }
+}
+
+/**
  * Handle translate menu click - toggle page translation
  */
 async function handleTranslateClick(tabId: number, tabUrl?: string) {
@@ -235,15 +287,11 @@ async function handleSelectionTranslateClick(
     return
   }
 
-  const target = typeof info.frameId === "number" ? { tabId, frameId: info.frameId } : tabId
+  const { target, data } = getSelectionActionDelivery(info, tabId, selectionText)
 
-  void sendMessage(
-    "openSelectionTranslationFromContextMenu",
-    {
-      selectionText,
-    },
-    target,
-  ).catch(warnMenuActionNotDelivered)
+  void sendMessage("openSelectionTranslationFromContextMenu", data, target).catch(
+    warnMenuActionNotDelivered,
+  )
 }
 
 async function handleSelectionReadAloudClick(
@@ -255,9 +303,9 @@ async function handleSelectionReadAloudClick(
     return
   }
 
-  const target = typeof info.frameId === "number" ? { tabId, frameId: info.frameId } : tabId
+  const { target, data } = getSelectionActionDelivery(info, tabId, selectionText)
 
-  void sendMessage("readAloudSelectionFromContextMenu", { selectionText }, target).catch(
+  void sendMessage("readAloudSelectionFromContextMenu", data, target).catch(
     warnMenuActionNotDelivered,
   )
 }
@@ -272,14 +320,9 @@ async function handleSelectionCustomActionClick(
     return
   }
 
-  const target = typeof info.frameId === "number" ? { tabId, frameId: info.frameId } : tabId
+  const { target, data } = getSelectionActionDelivery(info, tabId, selectionText)
 
-  void sendMessage(
-    "openSelectionCustomActionFromContextMenu",
-    {
-      actionId,
-      selectionText,
-    },
-    target,
-  ).catch(warnMenuActionNotDelivered)
+  void sendMessage("openSelectionCustomActionFromContextMenu", { actionId, ...data }, target).catch(
+    warnMenuActionNotDelivered,
+  )
 }

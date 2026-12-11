@@ -1,6 +1,6 @@
+import type { APIProviderConfig } from "@read-frog/providers"
 // @vitest-environment jsdom
 import type { ReactNode } from "react"
-import type { APIProviderConfig } from "@/types/config/provider"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { useEffect, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -50,7 +50,7 @@ const baseProviderConfig: APIProviderConfig = {
   enabled: true,
   provider: "openai",
   model: {
-    model: "gpt-5-mini",
+    model: "gpt-5.4-mini",
     isCustomModel: false,
     customModel: null,
   },
@@ -161,7 +161,7 @@ describe("providerOptionsField", () => {
 
     expect(screen.getByLabelText("provider-options-editor")).toHaveAttribute(
       "placeholder",
-      JSON.stringify({ reasoningEffort: "minimal" }, null, 2),
+      JSON.stringify({ reasoningEffort: "none" }, null, 2),
     )
   })
 
@@ -172,7 +172,7 @@ describe("providerOptionsField", () => {
           ...baseProviderConfig,
           provider: "alibaba",
           model: {
-            model: "qwen3-max",
+            model: "qwen4-max",
             isCustomModel: false,
             customModel: null,
           },
@@ -193,7 +193,7 @@ describe("providerOptionsField", () => {
           ...baseProviderConfig,
           provider: "groq",
           model: {
-            model: "qwen/qwen3-32b",
+            model: "qwen/qwen3.8-27b",
             isCustomModel: false,
             customModel: null,
           },

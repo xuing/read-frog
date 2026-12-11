@@ -1,25 +1,30 @@
 import type { NoteSuggestionProviderRef } from "../atoms"
 import type { FeatureProviderAnalytics } from "@/types/analytics"
+import type { BackgroundStreamNoteSuggestionSerializablePayload } from "@/types/background-stream"
 import type { SelectionToolbarCustomAction } from "@/types/config/selection-toolbar"
 import type { ValidatedNoteSuggestion } from "@/utils/note-suggestion/types"
+import {
+  getProviderOptionsWithOverride,
+  getTopLevelReasoning,
+  resolveModelId,
+} from "@read-frog/providers"
 import { useAtomValue } from "jotai"
 import { useCallback, useRef, useState } from "react"
 import { isAbortError } from "@/components/ui/selection-popover/inline-error"
 import { classifyResolvedProvider } from "@/utils/analytics-provider"
-import { configFieldsAtomMap } from "@/utils/atoms/config"
+import { configAtom } from "@/utils/atoms/config"
+import { configSyncLockedAtom, isLockedAction } from "@/utils/config-sync/locked"
 import { streamBackgroundNoteSuggestion } from "@/utils/content-script/background-stream-client"
 import { STREAM_PORT_DISCONNECTED_MESSAGE } from "@/utils/content-script/port-streaming"
 import { getRandomUUID } from "@/utils/crypto-polyfill"
 import { resolveNoteSuggestionAction } from "@/utils/custom-actions"
+import { isFeatureOn } from "@/utils/features"
 import { getOrCreateWebPageContext } from "@/utils/host/translate/webpage-context"
-import { getHostedAiTierStatus } from "@/utils/hosted-ai/status"
+import { getHostedAiModelVerdict } from "@/utils/hosted-ai/status"
 import { createLogger } from "@/utils/logging/logger"
 import { noteSuggestionEnvelopeSchema } from "@/utils/note-suggestion/types"
 import { validateNoteSuggestion } from "@/utils/note-suggestion/validate"
-import { resolveModelId } from "@/utils/providers/model-id"
-import { getProviderOptionsWithOverride } from "@/utils/providers/options"
 import { fetchHostedAiStatus } from "@/utils/providers/provider-ref"
-import { getTopLevelReasoning } from "@/utils/providers/reasoning"
 import { buildNoteSuggestionPrompts } from "./prompt"
 
 const log = createLogger(
@@ -73,7 +78,7 @@ export interface NoteSuggestionFireInput {
  * no card.
  */
 export function useNoteSuggestion() {
-  const selectionToolbar = useAtomValue(configFieldsAtomMap.selectionToolbar)
+  const config = useAtomValue(configAtom)
   const [suggestion, setSuggestion] = useState<NoteSuggestionSessionResult | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
   // Sets rather than single slots so an A→B→A key round-trip inside one
@@ -82,9 +87,13 @@ export function useNoteSuggestion() {
   // when the popover closes to keep them bounded.
   const completedSessionKeysRef = useRef<Set<string>>(new Set())
   const shownSessionKeysRef = useRef<Set<string>>(new Set())
-  const latestRef = useRef(selectionToolbar)
+  const latestRef = useRef(config)
   // oxlint-disable-next-line react/refs -- latest-value ref: writing it during render is what keeps callbacks in sync
-  latestRef.current = selectionToolbar
+  latestRef.current = config
+  const lockedRecords = useAtomValue(configSyncLockedAtom)
+  const latestLockedRef = useRef(lockedRecords)
+  // oxlint-disable-next-line react/refs -- latest-value ref, as above
+  latestLockedRef.current = lockedRecords
 
   const cancel = useCallback(() => {
     abortControllerRef.current?.abort()
@@ -108,8 +117,10 @@ export function useNoteSuggestion() {
   }, [])
 
   const maybeFire = useCallback((input: NoteSuggestionFireInput) => {
-    const config = latestRef.current
-    if (!config.noteSuggestion.enabled) {
+    const currentConfig = latestRef.current
+    // Also off while selection translation is: the translation the context menu opens
+    // goes without suggestions then, as the toolbar's would.
+    if (!isFeatureOn(currentConfig, "selectionToolbar.translate.noteSuggestion")) {
       return
     }
     if (completedSessionKeysRef.current.has(input.sessionKey)) {
@@ -122,7 +133,17 @@ export function useNoteSuggestion() {
       return
     }
 
-    const actionSnapshot = structuredClone(resolveNoteSuggestionAction(config))
+    // The picked action may be gone (deleted here or on a synced device),
+    // unable to run (its parts disagree), or changed by a newer build, which
+    // this one does not run (`locked.ts`): the suggestion stays quiet, like its
+    // other failures, until the action is fixed, another is picked on the
+    // options page, or the extension updates. Never run, it saves no Notebase
+    // connection that no sync would carry.
+    const resolvedAction = resolveNoteSuggestionAction(currentConfig.selectionToolbar)
+    if (!resolvedAction || isLockedAction(latestLockedRef.current, resolvedAction.id)) {
+      return
+    }
+    const actionSnapshot = structuredClone(resolvedAction)
 
     const abortController = new AbortController()
     abortControllerRef.current = abortController
@@ -136,24 +157,27 @@ export function useNoteSuggestion() {
       }
 
       if (provider.kind === "system") {
-        // A background auto-fire feature must not hammer a hosted tier the
-        // account cannot use: skip silently on any explicit unavailable
-        // verdict — durable facts (sign-in, Ultra plan) and reported runtime
-        // state (quota exhausted, service down) alike, since nobody is
-        // watching to act on the error and status is far cheaper than a
-        // doomed stream call. Fail open when status itself is unreachable —
-        // the run surfaces any real error, which `fetchHostedAiStatus` already
-        // does; going through it also shares the request with whatever else
-        // resolves a hosted ref at the same moment, since one status response
-        // covers every feature.
+        // A background auto-fire feature must not hammer a model the account
+        // cannot use: skip silently on any explicit verdict against it —
+        // durable facts (sign-in, plan) and reported runtime state (quota
+        // exhausted, the model unable to run) alike, since nobody is watching
+        // to act on the error and status is far cheaper than a doomed stream
+        // call. Fail open when status itself is unreachable — the run surfaces
+        // any real error, which `fetchHostedAiStatus` already does; going
+        // through it also shares the request with whatever else resolves a
+        // hosted ref at the same moment, since one status response covers
+        // every feature.
         const status = await fetchHostedAiStatus()
         if (signal.aborted) {
           return
         }
-        const tierStatus = getHostedAiTierStatus(status, "noteSuggestion", provider.modelTier)
-        if (tierStatus && !tierStatus.available) {
-          log.debug("Skipped: hosted tier unavailable", {
-            unavailableReason: tierStatus.unavailableReason,
+        const verdict = getHostedAiModelVerdict(status, "noteSuggestion", provider.model)
+        if (verdict.kind === "blocked" || verdict.kind === "unavailable") {
+          log.debug("Skipped: model unavailable", {
+            model: provider.model,
+            verdict: verdict.kind,
+            unavailableReason:
+              verdict.kind === "blocked" ? verdict.tierStatus.unavailableReason : null,
           })
           completedSessionKeysRef.current.add(input.sessionKey)
           return
@@ -167,7 +191,7 @@ export function useNoteSuggestion() {
 
       // Prompt construction and semantic validation share the exact action
       // snapshot captured synchronously when this request fired.
-      const { systemPrompt, prompt } = buildNoteSuggestionPrompts({
+      const { systemPrompt, prompt, diagnostics } = buildNoteSuggestionPrompts({
         selection: input.selectionText,
         paragraphs: input.paragraphsText,
         targetLanguage: input.targetLangName,
@@ -178,14 +202,14 @@ export function useNoteSuggestion() {
         envelopeContract: provider.kind === "system" ? "hosted" : "local",
       })
 
-      const payload =
+      const payload: BackgroundStreamNoteSuggestionSerializablePayload =
         provider.kind === "system"
           ? {
               providerId: provider.id,
-              modelTier: provider.modelTier,
               requestId: getRandomUUID(),
               instructions: systemPrompt,
               prompt,
+              builtInAiDiagnostics: { ...diagnostics, meta: { v: 1 } },
             }
           : {
               providerId: provider.id,

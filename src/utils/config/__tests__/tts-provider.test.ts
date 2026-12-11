@@ -1,9 +1,9 @@
+import type { ProviderConfig } from "@read-frog/providers"
 import type { Config } from "@/types/config/config"
-import type { ProviderConfig } from "@/types/config/provider"
+import { DEFAULT_PROVIDER_CONFIG } from "@read-frog/providers"
 import { describe, expect, it } from "vitest"
 import { configSchema } from "@/types/config/config"
 import { DEFAULT_CONFIG } from "@/utils/constants/config"
-import { DEFAULT_PROVIDER_CONFIG } from "@/utils/constants/providers"
 import {
   computeTTSFallbackAfterDeletion,
   findFeatureMissingProvider,
@@ -130,16 +130,9 @@ describe("Gemini TTS provider", () => {
       expect(configSchema.safeParse(config).success).toBe(true)
     })
 
-    it.each([
-      ["no provider", null, [googleProvider("google-a")]],
-      ["a disabled provider", "google-a", [googleProvider("google-a", false)]],
-      ["a missing provider", "google-gone", [googleProvider("google-a")]],
-      ["a provider that is not Google", "openai-default", []],
-    ])("rejects Gemini with %s", (_label, providerId, providers) => {
-      const config = configWithTTS({ provider: "gemini", providerId }, providers)
-      const result = configSchema.safeParse(config)
-      expect(result.success).toBe(false)
-      expect(result.error?.issues[0]?.path).toEqual(["tts", "gemini", "providerId"])
+    it("keeps a dangling Gemini provider id so repair does not discard the TTS section", () => {
+      const config = configWithTTS({ provider: "gemini", providerId: "google-gone" }, [])
+      expect(configSchema.safeParse(config).success).toBe(true)
     })
 
     it("does not judge the stored provider while Edge TTS reads aloud", () => {

@@ -11,8 +11,12 @@ export interface FloatingButtonTool {
   pinned: boolean
 }
 
-/** What a click on the frog does: the side panel only where it is enabled. */
-export function getFrogClickAction(config: Pick<Config, "betaExperience" | "floatingButton">) {
+/**
+ * What a click on the frog does: the side panel only where it can show, so not on phones and
+ * tablets, nor with simple mode's switch for it off. Elsewhere the frog translates, whatever its
+ * click action says.
+ */
+export function getFrogClickAction(config: Pick<Config, "sidePanel" | "floatingButton">) {
   return config.floatingButton.clickAction === "panel" && isSidePanelEnabled(config)
     ? "panel"
     : "translate"

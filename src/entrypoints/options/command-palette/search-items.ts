@@ -23,10 +23,10 @@ export interface SearchItem {
    */
   feature?: FeatureTag
   /**
-   * Found only while its section is shown. difficultWords: while the feature is open to the
-   * account (in testing, its page is hidden too). sidePanel: while the side panel beta feature
-   * is enabled in a browser with a side panel. betaFeatures: while at least one beta feature is
-   * available in this browser. pdfViewerButton: in browsers whose own PDF viewer can show the button.
+   * Found only where its section can show. difficultWords: while the feature is not closed to
+   * the account (in testing, its page is hidden too). sidePanel: in a browser with a side panel.
+   * betaFeatures: while at least one beta feature is available in this browser. pdfViewerButton:
+   * in browsers whose own PDF viewer can show the button.
    */
   gate?: "difficultWords" | "sidePanel" | "betaFeatures" | "pdfViewerButton"
   /** Present on per-feature beta rows so availability follows the registry. */
@@ -200,6 +200,7 @@ export const SEARCH_ITEMS: SearchItem[] = [
     descriptionKey: "options.shortcuts.difficultWords.description",
     pageKey: "options.shortcuts.title",
     gate: "difficultWords",
+    feature: "difficultWords",
   },
   {
     sectionId: "selection-translation-shortcut",
@@ -455,44 +456,35 @@ export const SEARCH_ITEMS: SearchItem[] = [
     pageKey: "options.translation.title",
   },
 
-  // PDF page
+  // File Translation page
   {
-    sectionId: "pdf-translate",
-    route: "/pdf",
-    titleKey: "options.pdf.translate.title",
-    descriptionKey: "options.pdf.translate.description",
-    pageKey: "options.pdf.title",
+    sectionId: "pdf",
+    route: "/file-translation",
+    titleKey: "options.pdf.title",
+    descriptionKey: "options.pdf.description",
+    pageKey: "options.fileTranslation.title",
   },
   {
-    sectionId: "pdf-read",
-    route: "/pdf",
-    titleKey: "options.pdf.read.title",
-    descriptionKey: "options.pdf.read.description",
-    pageKey: "options.pdf.title",
+    sectionId: "ebooks",
+    route: "/file-translation",
+    titleKey: "options.ebooks.title",
+    descriptionKey: "options.ebooks.description",
+    pageKey: "options.fileTranslation.title",
   },
   {
     sectionId: "pdf-viewer-button",
-    route: "/pdf",
+    route: "/file-translation",
     gate: "pdfViewerButton",
     titleKey: "options.pdf.read.viewerButton.title",
     descriptionKey: "options.pdf.read.viewerButton.description",
-    pageKey: "options.pdf.title",
-  },
-
-  // Ebooks page
-  {
-    sectionId: "ebook-library",
-    route: "/ebooks",
-    titleKey: "options.ebooks.library.title",
-    descriptionKey: "options.ebooks.pageDescription",
-    pageKey: "options.ebooks.title",
+    pageKey: "options.fileTranslation.title",
   },
   {
     sectionId: "ebook-translation",
-    route: "/ebooks",
+    route: "/file-translation",
     titleKey: "options.ebooks.translation.title",
     descriptionKey: "options.ebooks.translation.description",
-    pageKey: "options.ebooks.title",
+    pageKey: "options.fileTranslation.title",
   },
 
   // Notebase page
@@ -560,6 +552,7 @@ export const SEARCH_ITEMS: SearchItem[] = [
     sectionId: "floating-button-click-action",
     route: "/floating-button",
     gate: "sidePanel",
+    feature: "sidePanel",
     titleKey: "options.floatingButton.clickAction.title",
     descriptionKey: "options.floatingButton.clickAction.description",
     pageKey: "options.floatingButton.title",
@@ -728,14 +721,6 @@ export const SEARCH_ITEMS: SearchItem[] = [
 
   // Difficult words page
   {
-    sectionId: "difficult-words-enable",
-    route: "/difficult-words",
-    titleKey: "options.difficultWords.enable.title",
-    descriptionKey: "options.difficultWords.enable.description",
-    pageKey: "options.difficultWords.title",
-    gate: "difficultWords",
-  },
-  {
     sectionId: "difficult-words-lookup-action",
     route: "/difficult-words",
     titleKey: "options.difficultWords.lookupAction.title",
@@ -829,5 +814,15 @@ export const SEARCH_ITEMS: SearchItem[] = [
     titleKey: "options.tts.speech.volume.title",
     descriptionKey: "options.tts.speech.volume.description",
     pageKey: "options.tts.title",
+  },
+
+  // Chat page
+  {
+    sectionId: "chat-tools",
+    route: "/chat",
+    gate: "sidePanel",
+    titleKey: "options.chat.tools.title",
+    descriptionKey: "options.chat.tools.description",
+    pageKey: "options.chat.title",
   },
 ] satisfies SearchItemDefinition[]

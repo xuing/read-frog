@@ -1,6 +1,6 @@
 import type { ConvertedRecord, ReadConversion } from "../read-conversions"
 import { describe, expect, it } from "vitest"
-import { READ_CONVERSIONS, readRecordData } from "../read-conversions"
+import { deviceMigrationNames, READ_CONVERSIONS, readRecordData } from "../read-conversions"
 
 describe("read conversions", () => {
   it("gives each conversion the record as the cloud has it", () => {
@@ -126,5 +126,164 @@ describe("the conversion v148 registers for IF API's GPT-6 Luna", () => {
 
     expect(readRecordData(openai, READ_CONVERSIONS)).toEqual(openai.data)
     expect(readRecordData(terra, READ_CONVERSIONS).model).toEqual(terra.data.model)
+  })
+})
+
+describe("the conversion v149 registers for the models dropped from the lists", () => {
+  const fieldTimes = { model: "2026-12-10T00:00:00.000Z" }
+  const listed = (model: string) => ({ model, isCustomModel: false, customModel: null })
+
+  it("reads a default provider's removed model by the type its defaults give", () => {
+    const openai = {
+      kind: "provider",
+      id: "openai-default",
+      data: { model: listed("gpt-5-mini") },
+      fieldTimes,
+      defaults: { provider: "openai", model: listed("gpt-6-luna") },
+    }
+    const google = {
+      kind: "provider",
+      id: "google-default",
+      data: { model: listed("gemini-2.5-flash-lite-preview-06-17") },
+      fieldTimes,
+      defaults: { provider: "google", model: listed("gemini-3.5-flash-lite") },
+    }
+
+    expect(readRecordData(openai, READ_CONVERSIONS)).toEqual({ model: listed("gpt-6.1-terra") })
+    expect(readRecordData(google, READ_CONVERSIONS)).toEqual({
+      model: listed("gemini-3.5-flash-lite"),
+    })
+  })
+
+  it("reads a typed removed model as its replacement on the list", () => {
+    const record = {
+      kind: "provider",
+      id: "togetherai-1",
+      data: {
+        provider: "togetherai",
+        model: {
+          model: "Qwen/Qwen3.5-9B",
+          isCustomModel: true,
+          customModel: " moonshotai/kimi-k2.6",
+        },
+      },
+      fieldTimes,
+    }
+
+    expect(readRecordData(record, READ_CONVERSIONS).model).toEqual(listed("moonshotai/Kimi-K3"))
+  })
+
+  it("replaces the listed model but keeps a custom model the user typed", () => {
+    const record = {
+      kind: "provider",
+      id: "bedrock-1",
+      data: {
+        provider: "bedrock",
+        model: {
+          model: "us.anthropic.claude-3-haiku-20240307-v1:0",
+          isCustomModel: true,
+          customModel: "my-inference-profile",
+        },
+      },
+      fieldTimes,
+    }
+
+    expect(readRecordData(record, READ_CONVERSIONS).model).toEqual({
+      model: "us.anthropic.claude-haiku-5-5",
+      isCustomModel: true,
+      customModel: "my-inference-profile",
+    })
+  })
+
+  it("leaves the same ids on providers that still serve them, and models still listed", () => {
+    const kept = [
+      { provider: "groq", model: listed("openai/gpt-oss-120b") },
+      { provider: "deepinfra", model: listed("moonshotai/Kimi-K2.6") },
+      { provider: "openai-compatible", model: listed("gpt-5") },
+      { provider: "google", model: listed("gemini-2.5-flash-lite") },
+      { provider: "alibaba", model: listed("kimi-k2.6") },
+      { provider: "openai", model: { ...listed("gpt-6-luna"), customModel: "gpt-5" } },
+    ]
+
+    for (const [index, data] of kept.entries()) {
+      const record = { kind: "provider", id: `kept-${index}`, data, fieldTimes }
+      expect(readRecordData(record, READ_CONVERSIONS)).toEqual(data)
+    }
+  })
+})
+
+describe("the conversion v153 registers for a Built-in AI model's reasoning level", () => {
+  const record = (reasoning: string | Record<string, string>) => ({
+    kind: "builtin_ai_model",
+    id: "gpt-6.2-sol",
+    data: { reasoning },
+    fieldTimes: { reasoning: "2026-12-16T00:00:00.000Z" },
+  })
+
+  it("reads the one level an older build picked for the model as that level for every use", () => {
+    expect(readRecordData(record("high"), READ_CONVERSIONS).reasoning).toEqual({
+      pageTranslation: "high",
+      videoSubtitles: "high",
+      selectionTranslation: "high",
+      inputTranslation: "high",
+      noteSuggestion: "high",
+      chat: "high",
+      "default-dictionary": "high",
+      "default-sentence-analysis": "high",
+      "default-improve-writing": "high",
+    })
+  })
+
+  it("leaves levels already picked per use as they are", () => {
+    const perUse = { chat: "medium", "action-1": "low" }
+
+    expect(readRecordData(record(perUse), READ_CONVERSIONS).reasoning).toEqual(perUse)
+  })
+})
+
+describe("the conversion v155 registers for the click on the frog", () => {
+  const record = (id: string, value: string, fieldTimes: Record<string, string> = {}) => ({
+    kind: "setting",
+    id,
+    data: { value },
+    fieldTimes,
+  })
+
+  it('reads the cloud\'s "panel" as it is, with a time or without', () => {
+    const click = record("floatingButton.clickAction", "panel", {
+      value: "2026-01-01T00:00:00.000Z",
+    })
+
+    expect(readRecordData(click, READ_CONVERSIONS)).toEqual({ value: "panel" })
+    expect(readRecordData(record("floatingButton.clickAction", "panel"), READ_CONVERSIONS)).toEqual(
+      { value: "panel" },
+    )
+  })
+
+  it("tells what the migration made of it, for that setting only, while not counted yet", () => {
+    const firstCount = { asMigrated: true, deviceMigrations: new Set(["v155-frog-click"]) }
+    const click = (value: string) => record("floatingButton.clickAction", value)
+
+    expect(readRecordData(click("panel"), READ_CONVERSIONS, firstCount)).toEqual({
+      value: "translate",
+    })
+    expect(readRecordData(click("translate"), READ_CONVERSIONS, firstCount)).toEqual({
+      value: "translate",
+    })
+    expect(
+      readRecordData(record("some.other.setting", "panel"), READ_CONVERSIONS, firstCount),
+    ).toEqual({ value: "panel" })
+    // Once counted, a "translate" that differs is the user's.
+    expect(readRecordData(click("panel"), READ_CONVERSIONS, { asMigrated: true })).toEqual({
+      value: "panel",
+    })
+  })
+})
+
+describe("device migrations", () => {
+  it("have names of their own", () => {
+    const names = deviceMigrationNames(READ_CONVERSIONS)
+    expect(names).toContain("v155-frog-click")
+    expect(new Set(names).size).toBe(names.length)
   })
 })

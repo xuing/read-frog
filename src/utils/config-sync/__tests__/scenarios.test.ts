@@ -5,6 +5,8 @@ import type { Config } from "@/types/config/config"
 import { DEFAULT_BUILT_IN_AI_PROVIDER_ID, DEFAULT_PROVIDER_CONFIG } from "@read-frog/providers"
 import { beforeEach, describe, expect, it } from "vitest"
 import { migrate as migrateV147ToV148 } from "@/utils/config/migration-scripts/v147-to-v148"
+import { migrate as migrateV148ToV149 } from "@/utils/config/migration-scripts/v148-to-v149"
+import { migrate as migrateV152ToV153 } from "@/utils/config/migration-scripts/v152-to-v153"
 import { BUILT_IN_DICTIONARY_ACTION_ID } from "@/utils/constants/custom-action"
 import { DEFAULT_FORMAT_CONTEXT, isLockedRecord } from "../changes"
 import { CONFIG_SYNC_FORMAT } from "../constants"
@@ -1885,6 +1887,225 @@ describe("IF API no longer serving GPT-6 Luna (v147-to-v148)", () => {
     for (const id of IFAPI_IDS) {
       expect(ifapiModel(c.config, id).model).toBe("claude-haiku-5-5")
     }
+  })
+})
+
+describe("models dropped from the lists (v148-to-v149)", () => {
+  // The build before: none of these models read another way. The filter also drops v148's
+  // IF API conversion, which no record here reaches.
+  const before: SyncFormatContext = {
+    ...DEFAULT_FORMAT_CONTEXT,
+    conversions: READ_CONVERSIONS.filter(
+      (conversion) => !(conversion.kind === "provider" && conversion.field === "model"),
+    ),
+  }
+
+  // This build's schema no longer takes the removed models, so the build before is played
+  // with models both builds list, each standing for one. Once the devices are in step, each
+  // stand-in becomes its removed model wherever the build before kept it: in the cloud's
+  // records, in each device's base and in the config its update migrates.
+  const MOVES = [
+    { id: "openai-default", standIn: "gpt-5.4-nano", removed: "gpt-5-mini", now: "gpt-6.1-terra" },
+    {
+      id: "together-mine",
+      standIn: "zai-org/GLM-5.2",
+      removed: "moonshotai/Kimi-K2.6",
+      now: "moonshotai/Kimi-K3",
+    },
+    {
+      id: "gemini-mine",
+      standIn: "gemini-3.1-flash-lite",
+      removed: "gemini-2.5-flash-lite-preview-06-17",
+      now: "gemini-3.5-flash-lite",
+    },
+  ]
+
+  function asWrittenBefore<T>(value: T): T {
+    let json = JSON.stringify(value)
+    for (const { standIn, removed } of MOVES) {
+      json = json.replaceAll(`"${standIn}"`, `"${removed}"`)
+    }
+    return JSON.parse(json) as T
+  }
+
+  function keptAsRemoved(...devices: Device[]) {
+    const server = devices[0]!.server()
+    for (const { id } of MOVES) {
+      const record = server.record("provider", id)!
+      record.data = asWrittenBefore(record.data)
+    }
+    for (const device of devices) device.storedState = asWrittenBefore(device.storedState)
+  }
+
+  function providerModel(config: Config, id: string): { model: string } {
+    return (findProvider(config, id) as unknown as { model: { model: string } }).model
+  }
+
+  function update(device: Device) {
+    device.writeUnnoted((config) => migrateV148ToV149(asWrittenBefore(config)))
+    device.restart()
+  }
+
+  it("moves every device off them, on a default provider and added ones, pushing nothing", async () => {
+    const a = new Device("A", cloud, { context: before })
+    const b = new Device("B", cloud, { context: before })
+    await a.edit((config) => {
+      providerModel(config, "openai-default").model = "gpt-5.4-nano"
+      config.providersConfig.push(
+        {
+          ...structuredClone(DEFAULT_PROVIDER_CONFIG.togetherai),
+          id: "together-mine",
+          name: "My Together AI",
+          model: { model: "zai-org/GLM-5.2", isCustomModel: false, customModel: null },
+        },
+        {
+          ...structuredClone(DEFAULT_PROVIDER_CONFIG.google),
+          id: "gemini-mine",
+          name: "My Gemini",
+          model: { model: "gemini-3.1-flash-lite", isCustomModel: false, customModel: null },
+        },
+      )
+    })
+    await settle(a, b)
+    keptAsRemoved(a, b)
+    for (const { id, removed } of MOVES) {
+      expect(b.server().record("provider", id)!.data.model).toMatchObject({ model: removed })
+    }
+
+    update(b)
+    const sinceB = b.server().requests.length
+    await b.sync()
+
+    expect(pushedKeys(b, sinceB)).toEqual([])
+    // The cloud's removed models land as their replacements: as they are, this build's
+    // schema would refuse them.
+    expect(b.state.unlandable).toEqual({})
+    for (const { id, removed, now } of MOVES) {
+      expect(providerModel(b.config, id).model).toBe(now)
+      expect(b.server().record("provider", id)!.data.model).toMatchObject({ model: removed })
+    }
+
+    update(a)
+    const sinceA = a.server().requests.length
+    await settle(a, b)
+    expect(pushedKeys(a, sinceA)).toEqual([])
+    expect(a.state.unlandable).toEqual({})
+    for (const { id, now } of MOVES) {
+      expect(providerModel(a.config, id).model).toBe(now)
+    }
+
+    const c = new Device("C", cloud)
+    await c.sync()
+    expect(c.state.unlandable).toEqual({})
+    for (const { id, now } of MOVES) {
+      expect(providerModel(c.config, id).model).toBe(now)
+    }
+  })
+})
+
+describe("one reasoning level per use of a Built-in AI model (v152-to-v153)", () => {
+  // The build before: a model's level read as it is.
+  const before: SyncFormatContext = {
+    ...DEFAULT_FORMAT_CONTEXT,
+    conversions: READ_CONVERSIONS.filter(
+      (conversion) => !(conversion.kind === "builtin_ai_model" && conversion.field === "reasoning"),
+    ),
+  }
+
+  // This build's schema no longer takes one level for the whole model, so the build before
+  // is played with a record of levels standing for it. Once the devices are in step, the
+  // stand-in becomes the one level wherever the build before kept it: in the cloud's
+  // records, in each device's base and in the config its update migrates.
+  const standIn = (level: string) => ({ "old-form": level })
+
+  function asWrittenBefore<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value).replaceAll(/\{"old-form":("[a-z]+")\}/g, "$1")) as T
+  }
+
+  function keptAsOld(...devices: Device[]) {
+    const record = devices[0]!.server().record("builtin_ai_model", "gpt-6.2-sol")!
+    record.data = asWrittenBefore(record.data)
+    for (const device of devices) device.storedState = asWrittenBefore(device.storedState)
+  }
+
+  function update(device: Device) {
+    device.writeUnnoted((config) => migrateV152ToV153(asWrittenBefore(config)))
+    device.restart()
+  }
+
+  const spread = (level: string) => ({
+    pageTranslation: level,
+    videoSubtitles: level,
+    selectionTranslation: level,
+    inputTranslation: level,
+    noteSuggestion: level,
+    chat: level,
+    "default-dictionary": level,
+    "default-sentence-analysis": level,
+    "default-improve-writing": level,
+  })
+
+  it("gives every use the level picked for the model, on every device, pushing nothing", async () => {
+    const a = new Device("A", cloud, { context: before })
+    const b = new Device("B", cloud, { context: before })
+    await a.edit((config) => {
+      config.builtInAi.models = {
+        "gpt-6.2-sol": { reasoning: standIn("high") },
+      }
+    })
+    await settle(a, b)
+    keptAsOld(a, b)
+    expect(b.server().record("builtin_ai_model", "gpt-6.2-sol")!.data.reasoning).toBe("high")
+
+    update(b)
+    const sinceB = b.server().requests.length
+    await b.sync()
+
+    expect(pushedKeys(b, sinceB)).toEqual([])
+    expect(b.state.unlandable).toEqual({})
+    expect(b.config.builtInAi.models["gpt-6.2-sol"]?.reasoning).toEqual(spread("high"))
+
+    update(a)
+    const sinceA = a.server().requests.length
+    await settle(a, b)
+    expect(pushedKeys(a, sinceA)).toEqual([])
+    expect(a.config.builtInAi.models["gpt-6.2-sol"]?.reasoning).toEqual(spread("high"))
+
+    // A new install reads the cloud's one level the same way.
+    const c = new Device("C", cloud)
+    await c.sync()
+    expect(c.state.unlandable).toEqual({})
+    expect(c.config.builtInAi.models["gpt-6.2-sol"]?.reasoning).toEqual(spread("high"))
+
+    // A level then picked for one use goes up, and lands on the other devices as it is.
+    await b.edit((config) => {
+      config.builtInAi.models["gpt-6.2-sol"]!.reasoning!.chat = "medium"
+    })
+    await settle(a, b, c)
+    for (const device of [a, b, c]) {
+      expect(device.config.builtInAi.models["gpt-6.2-sol"]?.reasoning).toEqual({
+        ...spread("high"),
+        chat: "medium",
+      })
+    }
+  })
+
+  it("reads a level a device not yet updated picks later as one for every use", async () => {
+    const old = new Device("Old", cloud, { context: before })
+    const updated = new Device("Updated", cloud)
+    await settle(old, updated)
+
+    await old.edit((config) => {
+      config.builtInAi.models = {
+        "gpt-6.2-sol": { reasoning: standIn("medium") },
+      }
+    })
+    await old.sync()
+    keptAsOld(old, updated)
+    await updated.sync()
+
+    expect(updated.state.unlandable).toEqual({})
+    expect(updated.config.builtInAi.models["gpt-6.2-sol"]?.reasoning).toEqual(spread("medium"))
   })
 })
 
